@@ -2,7 +2,8 @@
 #define PEANUT_GB_12_COLOUR 0
 #include <emulator/peanut_gb.h>
 #include <gui/gui.h>
-#include <drivers/bga.h>
+#include <gui/font8x8.h>
+#include <drivers/fb.h>
 #include <drivers/vga.h>
 #include <drivers/keyboard.h>
 #include <arch/i386/timer.h>
@@ -23,6 +24,9 @@ static char     gb_current_rom[MIGFS_MAX_FILENAME] = {0};
 static char     gb_save_name[MIGFS_MAX_FILENAME] = {0};
 static int      gb_sram_is_dirty = 0;
 static uint32_t* gb_fb = NULL;
+static int      gb_fb_w = 640;
+static int      gb_fb_h = 480;
+static int      gb_scale = 2;
 
 // Paletas de Cores do Game Boy (4 tonalidades)
 // 0: DMG Classic Olive Green
@@ -90,8 +94,32 @@ static void gb_error_cb(struct gb_s *gb, const enum gb_error_e err, const uint_f
     (void)val;
 }
 
-// Callback de Renderizacao de Scanline (160x144 pixels)
-// Renderizado no centro da tela 640x480 em escala 2x (320x288)
+static void gb_draw_str(int x, int y, const char* str, uint32_t color) {
+    if (!gb_fb || !str) return;
+    int cx = x;
+    while (*str) {
+        unsigned char uc = (unsigned char)*str++;
+        if (uc > 127) uc = ' ';
+        const uint8_t* glyph = font8x8_basic[uc];
+        for (int r = 0; r < 8; r++) {
+            int py1 = y + r * 2;
+            if (py1 < 0 || py1 + 1 >= gb_fb_h) continue;
+            uint8_t bits = glyph[r];
+            for (int c = 0; c < 8; c++) {
+                if (bits & (1 << (7 - c))) {
+                    int px = cx + c;
+                    if (px >= 0 && px < gb_fb_w) {
+                        gb_fb[py1 * gb_fb_w + px] = color;
+                        gb_fb[(py1 + 1) * gb_fb_w + px] = color;
+                    }
+                }
+            }
+        }
+        cx += 8;
+    }
+}
+
+// Callback de Renderizacao de Scanline (160x144 pixels) escalada dinamicamente (2x ou 3x)
 static void gb_lcd_draw_line_cb(struct gb_s *gb, const uint8_t *pixels, const uint_fast8_t line) {
     (void)gb;
     if (!gb_fb || line >= LCD_HEIGHT) return;
@@ -101,23 +129,19 @@ static void gb_lcd_draw_line_cb(struct gb_s *gb, const uint8_t *pixels, const ui
     else if (active_palette_idx == 2) pal = palette_fire_red;
     else if (active_palette_idx == 3) pal = palette_cyan;
 
-    int base_x = (GUI_WIDTH - (LCD_WIDTH * 2)) / 2;  // 160
-    int base_y = (GUI_HEIGHT - (LCD_HEIGHT * 2)) / 2; // 96
-
-    int y1 = base_y + (line * 2);
-    int y2 = y1 + 1;
+    int sc = gb_scale;
+    int base_x = (gb_fb_w - (LCD_WIDTH * sc)) / 2;
+    int base_y = (gb_fb_h - (LCD_HEIGHT * sc)) / 2;
 
     for (int x = 0; x < LCD_WIDTH; x++) {
-        uint8_t color_idx = pixels[x] & 0x03;
-        uint32_t px_color = pal[color_idx];
-
-        int px1 = base_x + (x * 2);
-        int px2 = px1 + 1;
-
-        gb_fb[y1 * GUI_WIDTH + px1] = px_color;
-        gb_fb[y1 * GUI_WIDTH + px2] = px_color;
-        gb_fb[y2 * GUI_WIDTH + px1] = px_color;
-        gb_fb[y2 * GUI_WIDTH + px2] = px_color;
+        uint32_t px_color = pal[pixels[x] & 0x03];
+        int px0 = base_x + x * sc;
+        for (int sy = 0; sy < sc; sy++) {
+            uint32_t* dst = &gb_fb[(base_y + line * sc + sy) * gb_fb_w + px0];
+            for (int sx = 0; sx < sc; sx++) {
+                dst[sx] = px_color;
+            }
+        }
     }
 }
 
@@ -129,39 +153,32 @@ void gameboy_sync_save(void) {
 }
 
 static void draw_retro_bezel(const char* game_title) {
-    // Fundo cinza escuro elegante estilo chassi de console
-    for (int y = 0; y < GUI_HEIGHT; y++) {
-        for (int x = 0; x < GUI_WIDTH; x++) {
-            gb_fb[y * GUI_WIDTH + x] = 0xFF2B2B2B;
+    for (int y = 0; y < gb_fb_h; y++) {
+        uint32_t col = (y < 28) ? 0xFF181818 : 0xFF2B2B2B;
+        uint32_t* row = &gb_fb[y * gb_fb_w];
+        for (int x = 0; x < gb_fb_w; x++) {
+            row[x] = col;
         }
     }
 
-    // Barra superior com informacoes
-    for (int y = 0; y < 24; y++) {
-        for (int x = 0; x < GUI_WIDTH; x++) {
-            gb_fb[y * GUI_WIDTH + x] = 0xFF181818;
-        }
-    }
-
-    // Borda da tela do Game Boy (Moldura 320x288 centralizada)
-    int bx = (GUI_WIDTH - (LCD_WIDTH * 2)) / 2 - 8;
-    int by = (GUI_HEIGHT - (LCD_HEIGHT * 2)) / 2 - 8;
-    int bw = (LCD_WIDTH * 2) + 16;
-    int bh = (LCD_HEIGHT * 2) + 16;
+    int bx = (gb_fb_w - (LCD_WIDTH * gb_scale)) / 2 - 10;
+    int by = (gb_fb_h - (LCD_HEIGHT * gb_scale)) / 2 - 10;
+    int bw = (LCD_WIDTH * gb_scale) + 20;
+    int bh = (LCD_HEIGHT * gb_scale) + 20;
 
     for (int y = by; y < by + bh; y++) {
+        if (y < 0 || y >= gb_fb_h) continue;
         for (int x = bx; x < bx + bw; x++) {
-            gb_fb[y * GUI_WIDTH + x] = 0xFF101010;
+            if (x < 0 || x >= gb_fb_w) continue;
+            gb_fb[y * gb_fb_w + x] = 0xFF101010;
         }
     }
 
-    // Textos informativos
-    gui_draw_string(12, 5, "migBoy Emulator (Peanut-GB v1.5)", 0xFF00D8FF);
-    gui_draw_string(320, 5, game_title, 0xFFFFFF00);
+    gb_draw_str(16, 6, "migBoy Emulator (Peanut-GB)", 0xFF00D8FF);
+    if (game_title) gb_draw_str(gb_fb_w / 2, 6, game_title, 0xFFFFFF00);
 
-    // Rodape com instrucoes de controle
-    gui_draw_string(24, GUI_HEIGHT - 38, "[Setas / WASD] D-Pad   [Z/J] A   [X/K] B   [Enter] Start   [Espaco/C] Select", 0xFFFFFFFF);
-    gui_draw_string(48, GUI_HEIGHT - 18, "[1-4] Trocar Paleta   [S] Salvar no Disco ATA   [ESC / Q] Sair", 0xFFAAAAAA);
+    gb_draw_str(24, gb_fb_h - 40, "[Setas / WASD] D-Pad   [Z/J] A   [X/K] B   [Enter] Start   [Espaco/C] Select", 0xFFFFFFFF);
+    gb_draw_str(24, gb_fb_h - 20, "[1-4] Paleta   [P] Salvar no Disco ATA   [ESC / Q] Sair", 0xFFAAAAAA);
 }
 
 void gameboy_print_cart_info(const char* rom_filename) {
@@ -282,16 +299,23 @@ int gameboy_launch(const char* rom_filename) {
     char game_title[32] = {0};
     gb_get_rom_name(&gb_inst, game_title);
 
-    // Aloca backbuffer 640x480
-    gb_fb = (uint32_t*)kmalloc(GUI_SCREEN_SIZE);
+    // Aloca backbuffer na resolucao ativa do framebuffer (auto-escala para 1080p/2K/768p/480p!)
+    gb_fb_w = (int)fb_get_width();
+    gb_fb_h = (int)fb_get_height();
+    if (gb_fb_w >= 1800 && gb_fb_h >= 1000) gb_scale = 5;
+    else if (gb_fb_w >= 1200 && gb_fb_h >= 700) gb_scale = 4;
+    else if (gb_fb_w >= 640 && gb_fb_h >= 540) gb_scale = 3;
+    else gb_scale = 2;
+
+    gb_fb = (uint32_t*)kmalloc((size_t)gb_fb_w * (size_t)gb_fb_h * 4);
     if (!gb_fb) {
         kfree(gb_rom_ptr);
         gb_rom_ptr = NULL;
         return -4;
     }
 
-    bga_init();
-    keyboard_set_doom_mode(1);
+    vga_set_mouse_visible(0);
+    keyboard_flush();
 
     draw_retro_bezel(game_title[0] ? game_title : rom_filename);
 
@@ -303,9 +327,10 @@ int gameboy_launch(const char* rom_filename) {
 
     while (running) {
         // Processa Teclado
-        int pressed;
-        unsigned char key;
-        while (keyboard_get_doom_key(&pressed, &key)) {
+        key_event_t kev;
+        while (keyboard_poll_event(&kev)) {
+            int pressed = kev.pressed;
+            unsigned char key = kev.key;
             if (pressed) {
                 if (key == KEY_ESCAPE || key == 'q' || key == 'Q') {
                     running = 0;
@@ -360,8 +385,8 @@ int gameboy_launch(const char* rom_filename) {
         // Executa 1 frame da CPU e PPU do Game Boy (70.224 ciclos)
         gb_run_frame(&gb_inst);
 
-        // Renderiza frame no Linear Framebuffer BGA
-        bga_blit(gb_fb);
+        // Renderiza frame no Linear Framebuffer (VBE / BGA com SSE2 + PAT WC)
+        fb_blit_full(gb_fb);
 
         // Auto-sync do Save Game para o disco ATA a cada 5 segundos se modificado
         uint32_t now = timer_get_ticks();
@@ -376,7 +401,7 @@ int gameboy_launch(const char* rom_filename) {
     // Salva progresso final no disco ATA antes de fechar
     gameboy_sync_save();
 
-    keyboard_set_doom_mode(0);
+    keyboard_flush();
     kfree(gb_fb);
     gb_fb = NULL;
     kfree(gb_rom_ptr);

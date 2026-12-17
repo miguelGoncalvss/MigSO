@@ -1,0 +1,750 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[brazil]{babel}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% Configuração de blocos de código vetoriais ajustados para a coluna dupla do IEEEtran
+\definecolor{codebg}{rgb}{0.97,0.97,0.97}
+\definecolor{codeframe}{rgb}{0.80,0.80,0.80}
+\definecolor{codekw}{rgb}{0.0,0.22,0.52}
+\definecolor{codecmt}{rgb}{0.22,0.42,0.22}
+\definecolor{codestr}{rgb}{0.52,0.08,0.08}
+
+\lstdefinestyle{ieee_code}{
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{codeframe},
+    basicstyle=\fontfamily{lmtt}\selectfont\scriptsize,
+    keywordstyle=\color{codekw}\bfseries,
+    commentstyle=\color{codecmt}\itshape,
+    stringstyle=\color{codestr},
+    breaklines=true,
+    breakatwhitespace=true,
+    columns=fullflexible,
+    keepspaces=true,
+    tabsize=2,
+    showstringspaces=false,
+    numbers=none,
+    xleftmargin=3pt,
+    xrightmargin=3pt,
+    framexleftmargin=2pt,
+    framexrightmargin=2pt,
+    framextopmargin=2pt,
+    framexbottommargin=2pt,
+    aboveskip=6pt,
+    belowskip=6pt
+}
+\lstset{style=ieee_code}
+
+\begin{document}
+
+\title{Tutorial de Construção de um Sistema Operacional Bare-Metal x86 do Zero e Guia de Portabilidade entre Arquiteturas}
+
+\author{
+\IEEEauthorblockN{Miguel Pereira (RA: 115333)}
+\IEEEauthorblockA{\textit{Curso de Engenharia da Computação} \\
+\textit{FHO --- Fundação Hermínio Ometto}\\
+Araras, SP, Brasil \\
+miguelpegasus8@alunos.fho.edu.br}
+\and
+\IEEEauthorblockN{Prof. Dr. Maurício Acconcia Dias}
+\IEEEauthorblockA{\textit{Curso de Engenharia da Computação (Orientador)} \\
+\textit{FHO --- Fundação Hermínio Ometto}\\
+Araras, SP, Brasil \\
+macdias@fho.edu.br}
+}
+
+\maketitle
+
+\begin{abstract}
+Este artigo apresenta um tutorial completo, sequencial e fundamentado teoricamente para o projeto e a construção do migOS (v0.6), um sistema operacional monolítico educacional de 32 bits desenvolvido inteiramente do zero para a arquitetura Intel IA-32. Diferentemente de abordagens baseadas em gerenciadores de inicialização prontos ou bibliotecas hospedeiras, o roteiro detalha cada etapa desde a escrita de um bootloader próprio em dois estágios (MBR + Stage 2 com mapa de memória BIOS E820 até 4 GB e vídeo VESA VBE/EDID Widescreen Full HD $1920\times1080$) até a transição para o Modo Protegido de 32 bits, gerenciamento de memória física e virtual por paginação de dois níveis com PAT Write-Combining, alocação dinâmica de heap, multitarefa preemptiva com isolamento Ring 0/Ring 3, armazenamento IDE/SATA AHCI, instalador gráfico disco-a-disco (\textit{migOS Setup}), interface gráfica System 7, emulador de Game Boy \textit{bare-metal} e um subsistema completo de rede e segurança inspirado no Linux e no Wireshark --- compreendendo driver PCI Intel PRO/1000 (\texttt{e1000}) com DMA, pilha Ethernet/ARP/IPv4/ICMP/UDP/DHCP/DNS, firewall \textit{bare-metal} (\texttt{migFW}), ferramenta de privacidade com \textit{MAC spoofing} em hardware e modo \textit{Stealth} (\texttt{migShield}) e analisador de pacotes em camadas (\texttt{migShark}). Adicionalmente, cada etapa inclui diretrizes explícitas de portabilidade para outros hardwares (x86\_64/UEFI, NVMe, ARM e RISC-V).
+\end{abstract}
+
+\begin{IEEEkeywords}
+sistemas operacionais, kernel bare-metal, arquitetura x86, bootloader MBR, memória virtual, multitarefa preemptiva, driver Intel e1000, pilha TCP/IP, firewall, análise de pacotes, portabilidade de hardware
+\end{IEEEkeywords}
+
+\section{Introdução}
+O ensino de Sistemas Operacionais em cursos de graduação em Ciência da Computação e Engenharia de Computação frequentemente enfrenta uma lacuna entre a formulação teórica apresentada na literatura clássica \cite{tanenbaum2015, silberschatz2018} e a implementação concreta sobre o silício. Quando estudantes interagem apenas com chamadas de sistema de alto nível em ambientes POSIX, mecanismos vitais --- como a inicialização do processador após o sinal de \textit{Power-On Reset}, a configuração de tabelas de descritores, o chaveamento de registradores de controle da Unidade de Gerenciamento de Memória (MMU) e a comunicação direta com controladores periféricos via barramentos de entrada e saída (E/S) --- permanecem abstratos.
+
+Para preencher essa lacuna, foi desenvolvido o \textbf{migOS}, um sistema operacional completo escrito em Assembly NASM e C (\textit{freestanding} GNU99), cujo código-fonte integral encontra-se disponível publicamente no repositório oficial do projeto no GitHub (\url{https://github.com/miguelGoncalvss/MigSO}).
+
+O objetivo deste documento é servir como um guia passo a passo rigoroso para que qualquer estudante ou pesquisador que disponha do mesmo ambiente de hardware descrito na Seção~II consiga reproduzir integralmente o sistema operacional. Mais importante ainda, reconhecendo a diversidade de plataformas computacionais atuais, todas as etapas deste tutorial incluem uma subseção específica de \textbf{Portabilidade e Adaptação de Hardware}, indicando exatamente quais manuais (\textit{datasheets}) consultar e quais estruturas ou arquivos do código-fonte devem ser modificados para transpor o projeto para computadores reais modernos (x86\_64 com UEFI, discos AHCI/NVMe, vídeo GOP) ou sistemas embarcados baseados em arquiteturas RISC (como ARM no Raspberry Pi e RISC-V).
+
+\section{Especificação do Hardware de Referência e Ambiente de Construção}
+
+Para que a construção de um sistema operacional em nível \textit{bare-metal} seja determinística e reproduzível, o primeiro passo consiste em definir com exatidão a arquitetura da máquina alvo e a cadeia de ferramentas de compilação (\textit{toolchain}).
+
+\subsection{Especificação Detalhada do Hardware Alvo}
+Todo o código do migOS foi projetado para operar sobre uma arquitetura compatível com o padrão IBM PC AT / Intel IA-32 (x86 de 32 bits), emulada com precisão em nível de registrador pelo virtualizador QEMU (\texttt{qemu-system-i386} ou \texttt{qemu-system-x86\_64}) ou executável em máquinas físicas x86 dotadas de BIOS Legacy/CSM. A Tabela~\ref{tab:hardware} descreve todos os componentes físicos e controladores que compõem a máquina de referência.
+
+\begin{table}[htbp]
+\caption{Especificação do Hardware de Referência do migOS}
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.10cm} >{\raggedright\arraybackslash}p{2.25cm} >{\raggedright\arraybackslash}p{3.20cm}}
+\toprule
+\textbf{Subsistema} & \textbf{Componente / Chip} & \textbf{Interface de Hardware} \\
+\midrule
+Processador (CPU) & Intel IA-32 (i686) & Modos 16-bit e 32-bit (Rings 0--3) \\
+\addlinespace[2pt]
+Memória RAM & 64 MB SDRAM & Físico \texttt{0x00000000}--\texttt{0x03FFFFFF} \\
+\addlinespace[2pt]
+Firmware Boot & BIOS Legacy PC & MBR de 512 B em \texttt{0x7C00}, \texttt{INT 0x13} \\
+\addlinespace[2pt]
+Interrupções & Dual Intel 8259A PIC & Master \texttt{0x20/21}, Slave \texttt{0xA0/A1} \\
+\addlinespace[2pt]
+Temporizador & Intel 8254 PIT & Base 1.193.180 Hz, Portas \texttt{0x40--0x43} \\
+\addlinespace[2pt]
+Relógio (RTC) & Motorola MC146818 & Portas CMOS \texttt{0x70} (Índ.) e \texttt{0x71} (Dados) \\
+\addlinespace[2pt]
+Entrada PS/2 & Intel 8042 PS/2 & Portas \texttt{0x60} e \texttt{0x64}, IRQ1 e IRQ12 \\
+\addlinespace[2pt]
+Armazenam. & ATA/IDE PIO 28-bit & Canal Primário: Portas \texttt{0x1F0--0x1F7} \\
+\addlinespace[2pt]
+Vídeo Gráfico & Bochs/QEMU BGA & PCI \texttt{0x1234:0x1111}, Portas \texttt{0x01CE/CF} \\
+\addlinespace[2pt]
+Áudio Sistema & PC Speaker + PIT 2 & Porta \texttt{0x61} e Canal 2 (\texttt{0x42}) \\
+\bottomrule
+\end{tabular}
+\label{tab:hardware}
+\end{center}
+\end{table}
+
+\subsection{Ferramentas e Script de Automação (\texttt{build.ps1} e \texttt{linker.ld})}
+Na máquina hospedeira (Windows 10/11), utilizam-se quatro ferramentas:
+\begin{enumerate}
+    \item \textbf{NASM (\texttt{nasm.exe})}: Montador x86 para compilar o bootloader de 16 bits (\texttt{-f bin}) e os \textit{stubs} Assembly de 32 bits do kernel (\texttt{-f win32}/\texttt{elf32}).
+    \item \textbf{GCC (i686/x86 32-bit)}: Compilador C acionado com as flags \texttt{-m32 -ffreestanding -fno-builtin -nostdlib -O2}, que instruem o compilador a não assumir a existência de um sistema operacional subjacente nem vincular a biblioteca padrão do hospedeiro.
+    \item \textbf{GNU Linker (\texttt{ld}) e \texttt{objcopy}}: Vinculam todos os arquivos objeto (\texttt{.o}) seguindo o mapa espacial definido em \texttt{linker.ld} e extraem um binário plano (\textit{flat binary}) sem cabeçalhos executáveis.
+    \item \textbf{Script de Linkagem (\texttt{linker.ld})}: Define o símbolo inicial \texttt{\_start} no endereço físico \texttt{0x10000} (64 KB) e alinha as seções \texttt{.text} (código), \texttt{.rodata} (constantes), \texttt{.data} (variáveis inicializadas) e \texttt{.bss} (variáveis globais zeradas) em fronteiras de página de 4 KB (\texttt{0x1000}), exportando símbolos como \texttt{\_bss\_start}, \texttt{\_bss\_end} e \texttt{\_kernel\_end} para que o próprio kernel conheça sua extensão na RAM.
+\end{enumerate}
+
+\subsection{Como Adaptar para Outro Hardware (Ambiente e Linkagem)}
+Caso se deseje compilar o projeto para outra arquitetura física:
+\begin{itemize}
+    \item \textbf{Para x86\_64 (64 bits)}: Substitui-se a flag \texttt{-m32} por \texttt{-m64 -mno-red-zone -mcmodel=kernel} no script \texttt{build.ps1} e altera-se o formato do NASM de 32 bits para \texttt{elf64}. No arquivo \texttt{linker.ld}, altera-se o formato de saída para \texttt{elf64-x86-64}.
+    \item \textbf{Para ARM (ex.: Raspberry Pi 3/4)}: Substitui-se a cadeia de ferramentas pelo compilador cruzado \texttt{arm-none-eabi-gcc} (32-bit) ou \texttt{aarch64-none-elf-gcc} (64-bit). No arquivo \texttt{linker.ld}, o endereço inicial do kernel não será \texttt{0x10000}, mas sim \texttt{0x8000} (ARM32) ou \texttt{0x80000} (ARM64), correspondente ao endereço fixo onde o firmware de GPU da placa carrega o arquivo \texttt{kernel8.img} a partir do cartão microSD.
+\end{itemize}
+
+\section{Etapa 1: O Bootloader MBR e a Transição de 16 bits para 32 bits}
+
+\subsection{Fundamentação Teórica}
+Quando um processador x86 é energizado, sua execução inicia-se em \textbf{Modo Real de 16 bits} por razões de retrocompatibilidade histórica com o processador Intel 8086 de 1978 \cite{intel2023}. Nesse modo:
+\begin{itemize}
+    \item Os registradores possuem apenas 16 bits (\texttt{AX}, \texttt{BX}, \texttt{CX}, \texttt{DX}, \texttt{SI}, \texttt{DI}, \texttt{BP}, \texttt{SP}).
+    \item O endereçamento de memória utiliza o modelo segmentado $\text{Endereço Físico} = (\text{Segmento} \times 16) + \text{Offset}$, limitando o espaço endereçável a 1 MB (\texttt{0x00000} a \texttt{0xFFFFF}), sendo que cada segmento individual alcança no máximo 64 KB.
+    \item Não há proteção de memória nem níveis de privilégio: qualquer instrução pode sobrescrever qualquer área da RAM.
+\end{itemize}
+
+Após realizar o autoteste de hardware (POST), a BIOS lê o primeiro setor físico do disco de inicialização (LBA 0, com exatos 512 bytes) e verifica se os dois últimos bytes correspondem à assinatura mágica \texttt{0xAA55}. Em caso positivo, a BIOS copia esses 512 bytes para o endereço físico \texttt{0x7C00} e salta para lá, entregando o número da unidade de disco no registrador \texttt{DL}.
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{boot/boot.asm})}
+Em muitos projetos acadêmicos, delega-se essa etapa ao gerenciador GRUB. No migOS, projetou-se um bootloader próprio em \texttt{boot/boot.asm}. O principal desafio de engenharia surgiu quando a partição reservada ao kernel foi dimensionada para 512 KB (1.024 setores de disco): uma chamada única de leitura da BIOS atravessaria o limite de 64 KB de um segmento de 16 bits e falharia.
+
+Para solucionar essa limitação dentro dos 512 bytes do MBR, divide-se o processo em quatro passos:
+
+\textbf{Passo 1.1 --- Inicialização de Segmentos e Pilha}: Desativam-se as interrupções (\texttt{cli}), zeram-se os registradores de segmento (\texttt{DS = ES = SS = 0}), posiciona-se a pilha em \texttt{0x7C00} (crescendo para baixo em direção a \texttt{0x0000}) e armazena-se o identificador do drive de boot (\texttt{mov [boot\_drive], dl}).
+
+\textbf{Passo 1.2 --- Leitura do Kernel via LBA Estendido em Chunks (DAP)}: Utiliza-se o serviço estendido da BIOS \texttt{INT 0x13, AH=0x42}, que recebe em \texttt{DS:SI} um ponteiro para uma estrutura de 16 bytes denominada \textit{Disk Address Packet} (DAP). Carregam-se os 1.024 setores do kernel em 16 iterações (\textit{chunks}) de 64 setores (32 KB por vez). A cada iteração, somam-se 64 unidades ao setor LBA e incrementa-se o segmento de destino em \texttt{0x0800} ($32.768 / 16$), preenchendo a memória física continuamente de \texttt{0x10000} até \texttt{0x90000}:
+
+\begin{lstlisting}[language={[x86masm]Assembler}]
+; Trecho de boot/boot.asm (Leitura LBA em Chunks)
+CHUNK_SECTORS equ 64   ; 32 KB por chamada (seguro em 16-bit)
+TOTAL_CHUNKS  equ 16   ; 16 * 32 KB = 512 KB de Kernel
+
+disk_load_chunks:
+    mov cx, TOTAL_CHUNKS
+.chunk_loop:
+    push cx
+    mov si, dap
+    mov ah, 0x42           ; Extended Read LBA via BIOS
+    mov dl, [boot_drive]
+    int 0x13
+    jc disk_error
+    add word [dap_lba_lo], CHUNK_SECTORS
+    adc word [dap_lba_hi], 0
+    add word [dap_segment], (CHUNK_SECTORS * 512) / 16
+    pop cx
+    loop .chunk_loop
+    ret
+\end{lstlisting}
+
+\textbf{Passo 1.3 --- Ativação da Linha A20}: Nos processadores 8086, o 21\textsuperscript{o} bit de endereço (linha A20) não existia; nos processadores posteriores, ele inicia bloqueado em zero. Lê-se a porta do sistema \texttt{0x92}, ativa-se o bit 1 (\texttt{or al, 2}) e grava-se o valor de volta (\texttt{out 0x92, al}), liberando o acesso acima de 1 MB.
+
+\textbf{Passo 1.4 --- Carga da GDT e Entrada no Modo Protegido de 32 bits}: Carrega-se uma Tabela de Descritores Globais (GDT) básica com a instrução \texttt{lgdt [gdt\_descriptor]}, ativa-se o bit 0 (\textit{Protection Enable} -- \texttt{PE}) do registrador de controle \texttt{CR0} e executa-se um salto longo (\texttt{jmp 0x08:protected\_mode\_start}). Já no bloco de 32 bits (\texttt{BITS 32}), recarregam-se os seletores de segmento de dados com \texttt{0x10} e transfere-se a execução para \texttt{0x10000}, onde reside \texttt{kernel/arch/i386/kernel\_entry.asm}, responsável por zerar a seção \texttt{.bss} e invocar \texttt{kernel\_main()} em C.
+
+\subsection{Como Adaptar para Outro Hardware (Bootloader)}
+\begin{itemize}
+    \item \textbf{Computadores Modernos com UEFI (x86\_64)}: Placas-mãe modernas sem CSM/Legacy não leem o setor MBR \texttt{0x7C00} nem oferecem a interrupção \texttt{INT 0x13}. Para adaptar esta etapa ao UEFI, o arquivo \texttt{boot/boot.asm} deve ser substituído por uma aplicação C compilada no formato PE32+ (\texttt{BOOTX64.EFI}) gravada em uma partição FAT32 (\texttt{/EFI/BOOT/}). Em vez de utilizar o DAP e ativar a linha A20 manualmente, o ambiente UEFI já inicia em 64 bits (\textit{Long Mode}) com a linha A20 ativa; devem-se invocar os protocolos \texttt{EFI\_SIMPLE\_FILE\_SYSTEM\_PROTOCOL} para ler o kernel do disco, \texttt{GetMemoryMap()} para obter o mapa de RAM e \texttt{ExitBootServices()} antes de saltar para o kernel.
+    \item \textbf{Hardware Real x86 via Pendrive USB}: Algumas BIOS reais emulam pendrives USB como discos com geometria específica e exigem uma tabela de partições MBR válida (entre os bytes \texttt{0x1BE} e \texttt{0x1FD} do setor 0) com uma partição marcada como ativa (\texttt{0x80}). Nesse caso, basta reservar os 64 bytes anteriores à assinatura \texttt{0xAA55} em \texttt{boot/boot.asm} para declarar uma entrada de partição primária.
+    \item \textbf{Arquitetura ARM (Raspberry Pi)}: Não existe BIOS nem Modo Real de 16 bits. O processador inicia diretamente em 32 bits (\texttt{SVC Mode}) ou 64 bits (\texttt{EL2}/\texttt{EL1}). O arquivo \texttt{boot.asm} é totalmente eliminado; apenas o ponto de entrada \texttt{kernel\_entry.asm} é mantido, devendo estacionar os núcleos secundários da CPU (\texttt{wfe}) e limpar a seção \texttt{.bss} antes de invocar \texttt{kernel\_main()}.
+\end{itemize}
+
+\section{Etapa 2: Comunicação com o Hardware (Portas de E/S) e LibC Freestanding}
+
+\subsection{Fundamentação Teórica}
+Sem um sistema operacional hospedeiro, rotinas padrão como \texttt{printf()} ou \texttt{malloc()} não existem. O kernel precisa construir sua própria camada de abstração de baixo nível. Na arquitetura x86, o processador possui dois espaços de endereçamento distintos: o espaço de memória RAM (4 GB em 32 bits) e um espaço dedicado de \textbf{65.536 portas de Entrada/Saída (I/O Ports, \texttt{0x0000} a \texttt{0xFFFF})}, acessado pelas instruções especiais \texttt{in} e \texttt{out}. Esse modelo é denominado \textit{Port-Mapped I/O} (PMIO).
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{io.h} e \texttt{libc/})}
+No arquivo \texttt{include/arch/i386/io.h}, encapsulam-se as instruções Assembly de leitura e escrita de 8, 16 e 32 bits utilizando \textit{inline assembly} do GCC:
+
+\begin{lstlisting}[language=C]
+/* Trecho de include/arch/i386/io.h */
+static inline void outb(uint16_t port, uint8_t val) {
+    __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+static inline uint8_t inb(uint16_t port) {
+    uint8_t ret;
+    __asm__ volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
+\end{lstlisting}
+
+Em seguida, no diretório \texttt{libc/}, implementa-se a biblioteca C \textit{freestanding}:
+\begin{enumerate}
+    \item \textbf{Manipulação de Memória e Strings (\texttt{libc/string.c})}: Implementam-se \texttt{memcpy}, \texttt{memset}, \texttt{memmove}, \texttt{strlen}, \texttt{strcmp} e \texttt{strcpy}. Para maximizar o desempenho gráfico do sistema, as rotinas \texttt{memcpy} e \texttt{memset} foram otimizadas para transferir palavras de 32 bits (\texttt{uint32\_t}) com desenrolamento de laço (\textit{loop unrolling} de 16 bytes por iteração).
+    \item \textbf{Formatação de Texto (\texttt{libc/stdio.c})}: Implementam-se \texttt{vsnprintf}, \texttt{snprintf} e \texttt{printf}, convertendo especificadores (\texttt{\%d}, \texttt{\%x}, \texttt{\%s}, \texttt{\%u}) diretamente para o driver de terminal (\texttt{kernel/drivers/vga/vga.c}) e para a porta serial de depuração \texttt{COM1} (\texttt{0x3F8}). A Figura~\ref{fig:boot_terminal} ilustra a tela de inicialização do migOS no modo de texto VGA logo após a carga dos subsistemas fundamentais do kernel.
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[trim=473bp 383bp 468bp 216bp, clip, width=\columnwidth]{artigo_img/misos_terminal.png}
+\caption{Tela inicial do migOS em modo texto VGA ($80\times25$) exibindo a confirmação de inicialização dos drivers de vídeo, IDT/PIC, PIT, teclado/mouse PS/2, disco ATA, gerenciadores de memória (PMM/KHeap) e sistema de arquivos MIGFS.}
+\label{fig:boot_terminal}
+\end{figure}
+
+\subsection{Como Adaptar para Outro Hardware (E/S de Baixo Nível)}
+\begin{itemize}
+    \item \textbf{Arquiteturas ARM, RISC-V e MIPS (Memory-Mapped I/O)}: Essas arquiteturas \textbf{não possuem} instruções equivalentes a \texttt{inb} ou \texttt{outb}. Todos os registradores de controladores periféricos são mapeados diretamente em endereços físicos do barramento de memória (\textit{Memory-Mapped I/O} -- MMIO). Para portar o migOS para uma placa ARM (como o SoC Broadcom BCM2837 da Raspberry Pi 3, cujo endereço base de periféricos é \texttt{0x3F000000}), deve-se consultar o manual do SoC, localizar o deslocamento (\textit{offset}) do registrador desejado e substituir as funções de \texttt{include/arch/i386/io.h} por leituras e escritas em ponteiros voláteis:
+    \texttt{*(volatile uint32\_t*)(MMIO\_BASE + reg) = val;}
+\end{itemize}
+
+\section{Etapa 3: Segmentação (GDT/TSS), Interrupções (IDT/PIC) e Isolamento de Falhas}
+
+\subsection{Fundamentação Teórica}
+Para que o sistema operacional reaja a eventos externos (como o pressionamento de uma tecla) e proteja a si mesmo contra programas defeituosos, o processador utiliza três mecanismos fundamentais \cite{intel2023}:
+\begin{enumerate}
+    \item \textbf{Anéis de Privilégio e GDT/TSS}: A arquitetura x86 define quatro anéis de privilégio (Ring 0 a Ring 3), dos quais sistemas modernos utilizam o \textbf{Ring 0 (Kernel/Supervisor)} e o \textbf{Ring 3 (Usuário)}. A \textit{Global Descriptor Table} (GDT) define os segmentos de código e dados para cada anel, enquanto o \textit{Task State Segment} (TSS) informa ao processador qual pilha de kernel (\texttt{SS0:ESP0}) carregar automaticamente sempre que ocorrer uma transição de Ring 3 para Ring 0.
+    \item \textbf{Interrupt Descriptor Table (IDT)}: Uma tabela de 256 entradas na qual os vetores 0 a 31 são reservados para exceções internas da CPU (ex.: Vetor 0 = Divisão por Zero; Vetor 13 = \textit{General Protection Fault} \texttt{\#GP}; Vetor 14 = \textit{Page Fault} \texttt{\#PF}), os vetores 32 a 47 atendem às interrupções de hardware (IRQs) e o vetor 128 (\texttt{0x80}) recebe chamadas de sistema.
+    \item \textbf{Controlador de Interrupções Programável (PIC 8259A)}: Por padrão de fábrica, o chip PIC mapeia as IRQs 0--7 nos vetores 8--15 da CPU, colidindo diretamente com exceções críticas do Modo Protegido (como \textit{Double Fault} no vetor 8). Por isso, torna-se obrigatório reprogramar o PIC para deslocar as IRQs para os vetores 32--47.
+\end{enumerate}
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{kernel/arch/i386/})}
+\textbf{Passo 3.1 --- GDT de 6 Entradas e TSS (\texttt{gdt.c} e \texttt{gdt\_asm.asm})}: Configuram-se os seletores \texttt{0x08} (Kernel Code Ring 0), \texttt{0x10} (Kernel Data Ring 0), \texttt{0x1B} (User Code Ring 3), \texttt{0x23} (User Data Ring 3) e \texttt{0x28} (TSS), carregando o registrador de tarefa com a instrução \texttt{ltr}.
+
+\textbf{Passo 3.2 --- Remapeamento do PIC 8259A (\texttt{pic.c})}: Envia-se a sequência de inicialização (\texttt{ICW1} a \texttt{ICW4}) para as portas \texttt{0x20/0x21} e \texttt{0xA0/0xA1}, mapeando o PIC Master no offset \texttt{0x20} (32) e o PIC Slave no offset \texttt{0x28} (40).
+
+\textbf{Passo 3.3 --- IDT, Stubs Assembly e Isolamento de Falhas (\texttt{idt.c}, \texttt{isr\_asm.asm}, \texttt{isr.c})}: Em \texttt{isr.c}, implementa-se a distinção crítica de estabilidade: quando uma exceção ocorre, inspecionam-se os dois bits menos significativos do registrador de segmento \texttt{CS} salvo na pilha (\texttt{regs->cs \& 0x3}). Se o valor for \texttt{3}, a violação partiu de um processo em Ring 3; o kernel exibe o diagnóstico técnico e encerra apenas o processo infrator (\texttt{task\_exit(-1)}). Se o valor for \texttt{0}, trata-se de uma falha interna irrecorrível do núcleo, acionando a tela azul de diagnóstico (\textit{Kernel Panic}) com o despejo completo dos registradores da CPU, conforme demonstrado na Figura~\ref{fig:kernel_panic}.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\columnwidth]{artigo_img/migos_telaAzul.png}
+\caption{Tela de \textit{Kernel Panic} do migOS acionada por uma exceção crítica em Ring 0 (Vetor IDT \texttt{0x00} --- Divisão por Zero), exibindo o despejo (\textit{dump}) dos registradores de propósito geral, segmento e ponteiros de instrução/pilha (\texttt{EIP}, \texttt{CS}, \texttt{EFLAGS}, \texttt{ESP}, \texttt{EBP}).}
+\label{fig:kernel_panic}
+\end{figure}
+
+\subsection{Como Adaptar para Outro Hardware (Interrupções)}
+\begin{itemize}
+    \item \textbf{Processadores x86\_64 Multicore (APIC / IO-APIC)}: Em sistemas modernos ou quando se deseja utilizar múltiplos núcleos de CPU (SMP), o chip legado PIC 8259A deve ser desativado mascarando todas as suas linhas (\texttt{outb(0x21, 0xFF); outb(0xA1, 0xFF)}). Em seu lugar, deve-se ler a tabela ACPI \texttt{MADT} na memória para descobrir os endereços MMIO do \textbf{Local APIC} (geralmente em \texttt{0xFEE00000}) e do \textbf{I/O APIC} (\texttt{0xFEC00000}), substituindo \texttt{kernel/arch/i386/pic.c} por leituras e escritas nesses registradores mapeados em memória. Além disso, cada entrada da IDT passa de 8 bytes para 16 bytes em 64 bits.
+    \item \textbf{Arquitetura ARM (GIC --- Generic Interrupt Controller)}: No ARM não existem GDT, TSS nem IDT de 256 entradas. O processador utiliza uma \textit{Vector Table} alinhada em 2 KB (apontada pelo registrador \texttt{VBAR\_EL1}) contendo apenas 16 pontos de entrada divididos por tipo de exceção (Synchronous, IRQ, FIQ, SError) e nível de privilégio (\texttt{EL0} = Usuário, \texttt{EL1} = Kernel). Para substituir \texttt{idt.c} e \texttt{pic.c}, deve-se configurar o registrador \texttt{VBAR\_EL1} e programar o controlador \textbf{ARM GIC} (ex.: GIC-400) via MMIO para habilitar e priorizar as linhas de interrupção dos periféricos.
+\end{itemize}
+
+\section{Etapa 4: Gerenciamento de Memória Física (PMM), Virtual (VMM) e Heap (KHeap)}
+
+\subsection{Fundamentação Teórica}
+O gerenciamento de memória de um sistema operacional moderno é estruturado em três camadas interdependentes \cite{tanenbaum2015}:
+\begin{enumerate}
+    \item \textbf{Gerenciador de Memória Física (PMM)}: Divide toda a RAM física em quadros (\textit{frames}) de 4.096 bytes (4 KB) e controla quais quadros estão livres ou ocupados por meio de um mapa de bits (\textit{bitmap}), onde 1 bit representa 1 frame de 4 KB.
+    \item \textbf{Gerenciador de Memória Virtual (VMM) e Paginação x86}: Na arquitetura IA-32, a paginação de dois níveis utiliza um \textit{Page Directory} (PD) com 1.024 entradas, onde cada entrada aponta para uma \textit{Page Table} (PT) com 1.024 entradas de 4 KB, cobrindo $1024 \times 1024 \times 4096 = 4\text{ GB}$ de espaço virtual. Ao carregar o endereço físico do PD no registrador \texttt{CR3} e ativar o bit 31 (\texttt{PG}) do registrador \texttt{CR0}, a MMU passa a traduzir todo endereço virtual em físico e a fiscalizar permissões de escrita (\texttt{R/W}) e privilégio (\texttt{U/S}: Supervisor vs. Usuário).
+    \item \textbf{Alocador Dinâmico (KHeap)}: Como frames de 4 KB são grandes demais para pequenas estruturas do kernel, o Heap subdivide essa memória em blocos de tamanho arbitrário via \texttt{kmalloc()} e \texttt{kfree()}.
+\end{enumerate}
+
+A Tabela~\ref{tab:memoria} detalha a organização do espaço físico de memória e o posicionamento exato dos subsistemas do migOS.
+
+\begin{table}[htbp]
+\caption{Mapa de Alocação de Memória Física do migOS}
+\begin{center}
+\renewcommand{\arraystretch}{1.12}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{3.25cm} >{\raggedright\arraybackslash}p{4.45cm}}
+\toprule
+\textbf{Faixa de Endereço Físico} & \textbf{Região e Subsistema no migOS} \\
+\midrule
+\texttt{0x00000000--0x000004FF} & IVT e BIOS Data Area (Preservado) \\
+\texttt{0x00007C00--0x00007DFF} & Bootloader MBR (512 bytes) \\
+\texttt{0x00010000--0x0005D720} & Imagem do Kernel (\texttt{.text}, \texttt{.data}, \texttt{.bss}) \\
+\texttt{0x00090000--0x0009FFFF} & Pilha Inicial do Kernel (\texttt{ESP0}) \\
+\texttt{0x000A0000--0x000FFFFF} & VRAM VGA Legada e ROM da BIOS \\
+\texttt{0x00100000--0x001FFFFF} & Quadros de Tabelas VMM e Processos \\
+\texttt{0x00200000--0x005FFFFF} & Kernel Dynamic Heap Inicial (4 MB) \\
+\texttt{0x00600000--0x03FFFFFF} & Frames Livres no PMM (Expansão/Ring 3) \\
+\texttt{0xFD000000--0xFD12C000} & PCI BAR0 Linear Framebuffer ($640\times480\times4$) \\
+\bottomrule
+\end{tabular}
+\label{tab:memoria}
+\end{center}
+\end{table}
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{kernel/memory/})}
+\textbf{Passo 4.1 --- Otimização da Memória Baixa e PMM (\texttt{pmm.c})}: Na arquitetura PC x86, a região entre \texttt{0xA0000} (640 KB) e \texttt{0xFFFFF} (1 MB) é fisicamente mapeada para memória de vídeo VGA e ROM da BIOS. Caso a seção \texttt{.bss} de um kernel carregado em \texttt{0x10000} ultrapasse \texttt{0xA0000}, variáveis globais corromperão os registradores de vídeo. No migOS, manteve-se a seção \texttt{.bss} enxuta em 145 KB (encerrando-se em \texttt{0x5D720}) e alocaram-se grandes buffers dinamicamente no Heap. O PMM marca todo o primeiro 1 MB (256 frames) como reservado no bitmap e gerencia os frames restantes de 4 KB até 64 MB (total de 16.384 frames).
+
+\textbf{Passo 4.2 --- Ativação da Paginação de 2 Níveis (\texttt{vmm.c})}: Cria-se o diretório de páginas do kernel mapeando os primeiros 64 MB de RAM de forma idêntica (\textit{identity mapping}: endereço virtual igual ao físico) com permissão de Supervisor (\texttt{VMM\_PAGE\_PRESENT | VMM\_PAGE\_WRITABLE}) e mapeiam-se também os 4 MB do \textit{Linear Framebuffer} da placa de vídeo em \texttt{0xFD000000} para que a interface gráfica opere sem disparar \textit{Page Fault} quando a paginação é ativada:
+
+\begin{lstlisting}[language=C]
+/* Trecho de kernel/memory/vmm.c */
+void vmm_switch_page_directory(page_directory_t* dir) {
+    if (!dir) dir = &kernel_directory;
+    current_directory = dir;
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(dir) : "memory");
+}
+// Na inicializacao do VMM (vmm_init):
+__asm__ volatile (
+    "mov %0, %%cr3\n"
+    "mov %%cr0, %%eax\n"
+    "or $0x80000001, %%eax\n" // Bit 31 (PG) + Bit 0 (PE)
+    "mov %%eax, %%cr0\n"
+    : : "r"(&kernel_directory) : "eax", "memory"
+);
+\end{lstlisting}
+
+\textbf{Passo 4.3 --- Heap com Splitting e Coalescing (\texttt{kheap.c})}: Cada bloco alocado recebe um cabeçalho \texttt{kheap\_block\_t} protegido pelo número mágico \texttt{0x1A2B3C4D}. Ao alocar (\texttt{kmalloc}), aplica-se a política \textit{First-Fit} com alinhamento de 8 bytes e divisão de blocos grandes (\textit{splitting}). Ao liberar (\texttt{kfree}), verifica-se se os blocos vizinhos (\texttt{prev} e \texttt{next}) estão livres, fundindo-os instantaneamente (\textit{coalescing}) para eliminar a fragmentação externa. Caso o espaço inicial de 4 MB se esgote, a rotina \texttt{kheap\_expand()} solicita novos blocos contíguos de pelo menos 64 frames (256 KB) diretamente ao PMM.
+
+\subsection{Como Adaptar para Outro Hardware (Memória e MMU)}
+\begin{itemize}
+    \item \textbf{Descoberta Dinâmica de RAM em PCs Reais (BIOS E820 / UEFI Memory Map)}: No QEMU, os 64 MB de RAM são contínuos a partir de 1 MB. Em uma placa-mãe física real, existem regiões intermediárias reservadas para tabelas ACPI, PCI Express (MMCONFIG) e firmware SMM. Para executar em hardware real, deve-se invocar a interrupção da BIOS \texttt{INT 0x15, EAX=0xE820} ainda no bootloader (\texttt{boot.asm}) para obter a lista de regiões do tipo \texttt{1} (RAM Utilizável) e do tipo \texttt{2} (Reservada), passando essa tabela para \texttt{pmm\_init()} em \texttt{kernel/memory/pmm.c} marcar como ocupados todos os quadros reservados pela placa-mãe.
+    \item \textbf{Arquitetura x86\_64 (Paginação de 4 Níveis)}: No modo de 64 bits, a paginação de 2 níveis é substituída obrigatoriamente por 4 níveis: \texttt{PML4} $\rightarrow$ \texttt{PDPT} $\rightarrow$ \texttt{PD} $\rightarrow$ \texttt{PT}, onde cada tabela contém 512 entradas de 8 bytes (64 bits) e o bit \texttt{PAE} (bit 5 do registrador \texttt{CR4}) deve ser ativado antes da paginação.
+    \item \textbf{Arquitetura ARMv8-A}: Os registradores \texttt{CR0} e \texttt{CR3} não existem. A configuração de paginação é realizada nos registradores de sistema \texttt{TCR\_EL1} (\textit{Translation Control Register}), \texttt{MAIR\_EL1} (atributos de cache para RAM normal vs. memória de dispositivo MMIO) e os ponteiros das tabelas de páginas são carregados em \texttt{TTBR0\_EL1} (espaço do usuário) e \texttt{TTBR1\_EL1} (espaço do kernel), ativando-se a MMU no bit \texttt{M} do registrador \texttt{SCTLR\_EL1}.
+\end{itemize}
+
+\section{Etapa 5: Multitarefa Preemptiva, Processos em Ring 3 e Syscalls}
+
+\subsection{Fundamentação Teórica}
+Para que múltiplos fluxos de execução compartilhem um único processador proporcionando simultaneidade, o sistema operacional implementa a \textbf{multitarefa preemptiva} \cite{silberschatz2018}. Um temporizador de hardware interrompe periodicamente a CPU; o tratador dessa interrupção salva os registradores da tarefa atual em sua pilha, armazena o ponteiro de pilha (\texttt{ESP}) no seu \textit{Process Control Block} (PCB), seleciona a próxima tarefa pronta (\texttt{READY}) na fila circular (\textit{Round-Robin}), troca o diretório de páginas (\texttt{CR3}), atualiza o topo da pilha do kernel no TSS (\texttt{ESP0}) e restaura o \texttt{ESP} da nova tarefa. Quando a instrução \texttt{iret} é executada ao final da interrupção, o processador retoma naturalmente a execução da nova tarefa.
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{task.c} e \texttt{syscall.c})}
+\textbf{Passo 5.1 --- Programação do PIT a 100 Hz (\texttt{timer.c})}: O cristal oscilador do chip PIT 8254 opera na frequência fixa de $1.193.180\text{ Hz}$. Envia-se o divisor $1.193.180 / 100 = 11.931$ para a porta \texttt{0x40}, gerando uma interrupção \texttt{IRQ0} (Vetor 32) exatamente a cada 10 ms.
+
+\textbf{Passo 5.2 --- Troca Atômica de Contexto (\texttt{isr\_asm.asm} e \texttt{task.c})}: No wrapper Assembly de interrupção de relógio, empilham-se todos os registradores e passa-se o ponteiro \texttt{ESP} atual para a função C \texttt{scheduler\_tick(regs)}. O escalonador devolve em \texttt{EAX} o \texttt{ESP} da próxima tarefa pronta, e uma única instrução \texttt{mov esp, eax} efetua a troca de pilha antes da restauração dos registradores e do \texttt{iret}.
+
+\textbf{Passo 5.3 --- Entrada em Ring 3, Processos de Validação e Syscalls via \texttt{int 0x80} (\texttt{syscall.c})}: Para instanciar um processo em modo usuário restrito (\texttt{task\_create\_user\_process()}), aloca-se um diretório de páginas \texttt{CR3} exclusivo, mapeia-se uma pilha de usuário em \texttt{0xBFFF0000} com a flag \texttt{VMM\_PAGE\_USER} e prepara-se um quadro de retorno \texttt{iret} contendo os seletores de privilégio 3 (\texttt{SS = 0x23}, \texttt{CS = 0x1B}, \texttt{CPL = 3}) e \texttt{EFLAGS = 0x202}. Para que processos em Ring 3 solicitem serviços de E/S, configurou-se o portão 128 (\texttt{0x80}) da IDT com \texttt{DPL = 3} e implementou-se a rotina \texttt{syscall\_validate\_user\_buffer()}, que inspeciona as tabelas de páginas para assegurar que qualquer ponteiro fornecido pelo usuário pertença a uma página com bit \texttt{U/S = 1}. No migOS, três categorias de tarefas utilizam diretamente essa infraestrutura de Ring 3 a partir do shell: (i) o processo concorrente de usuário \texttt{user\_demo\_app} (comando \texttt{ring3}), que executa em segundo plano invocando as syscalls \texttt{sys\_puts}, \texttt{sys\_sleep} e \texttt{sys\_exit}; (ii) o processo de teste de proteção de memória \texttt{bad\_process\_pf} (comando \texttt{faultdemo}), que tenta escrever em uma página de supervisor (\texttt{0x00100000}) e é interceptado pela \texttt{ISR 14} (\texttt{\#PF}) e finalizado com \textit{Segmentation Fault}; e (iii) o processo \texttt{priv\_violator\_gp} (comando \texttt{gpfdemo}), que tenta executar a instrução privilegiada \texttt{cli} em Ring 3 e é abatido pela \texttt{ISR 13} (\texttt{\#GP}) sem comprometer a estabilidade do kernel.
+
+\subsection{Como Adaptar para Outro Hardware (Escalonador e Syscalls)}
+\begin{itemize}
+    \item \textbf{Temporizador em x86 Moderno e ARM}: Em PCs modernos, o PIT 8254 pode ser substituído pelo \textbf{HPET} (\textit{High Precision Event Timer}) ou pelo temporizador interno do \textbf{Local APIC} (que possui um contador próprio por núcleo da CPU). Em processadores ARM Cortex-A, utiliza-se o \textbf{ARM Generic Timer} integrado à própria CPU, configurado pelos registradores de coprocessador \texttt{CNTP\_TVAL\_EL0} e \texttt{CNTP\_CTL\_EL0}, sem depender de chips externos na placa-mãe.
+    \item \textbf{Syscalls Rápidas (\texttt{syscall}/\texttt{sysret} e \texttt{svc})}: A instrução \texttt{int 0x80} consulta a IDT em memória e impõe maior latência de ciclos. Em processadores x86\_64, substitui-se o vetor \texttt{0x80} pela instrução dedicada \texttt{syscall} configurando os registradores de modelo específico (MSRs) \texttt{IA32\_EFER} (bit \texttt{SCE}), \texttt{IA32\_STAR} (seletores de segmento) e \texttt{IA32\_LSTAR} (endereço da rotina de entrada). Em processadores ARM, substitui-se \texttt{int 0x80} pela instrução \texttt{svc \#0} (\textit{Supervisor Call}).
+\end{itemize}
+
+\section{Etapa 6: Periféricos de Tempo, Áudio e Entrada (RTC, PC Speaker, PS/2)}
+
+\subsection{Fundamentação Teórica}
+Enquanto o PIT conta apenas o tempo decorrido desde que o computador foi energizado (\textit{uptime}), um sistema operacional precisa conhecer a data e a hora reais do calendário civil, processar eventos assíncronos de teclado e mouse e emitir feedback sonoro ao usuário.
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{kernel/drivers/})}
+\begin{enumerate}
+    \item \textbf{Relógio em Tempo Real CMOS/RTC (\texttt{rtc/rtc.c})}: O chip MC146818 mantém a data e a hora alimentado pela bateria da placa-mãe. Para ler os segundos (registrador \texttt{0x00}) até o ano (\texttt{0x09}) sem capturar valores inconsistentes durante a transição de um segundo, monitora-se o bit 7 (\textit{Update In Progress} -- \texttt{UIP}) do Registrador de Status A (\texttt{0x0A}) via portas \texttt{0x70} e \texttt{0x71}. Em seguida, convertem-se os valores do formato BCD (\textit{Binary-Coded Decimal}) para binário puro: $\text{Bin} = (\text{BCD} \gg 4) \times 10 + (\text{BCD} \ \& \ \text{0x0F})$, calculando-se o timestamp \textit{Unix Epoch}.
+    \item \textbf{Sintetizador de Áudio PC Speaker (\texttt{sound/sound.c})}: Programa-se o Canal 2 do PIT 8254 (porta \texttt{0x43} com comando \texttt{0xB6} e divisor de frequência na porta \texttt{0x42}) para gerar ondas quadradas nas frequências das notas musicais (ex.: Lá4 = 440 Hz) e ativam-se os bits 0 e 1 da porta \texttt{0x61} para acoplar o oscilador ao alto-falante, produzindo o acorde de inicialização (\textit{Startup Chime}) e efeitos sonoros da interface.
+    \item \textbf{Teclado e Mouse PS/2 (\texttt{keyboard/keyboard.c} e \texttt{mouse/mouse.c})}: O teclado dispara a \texttt{IRQ1} (vetor 33) enviando \textit{scancodes} Set 1 na porta \texttt{0x60} (diferenciando pressionamento e liberação pelo bit 7 e teclas estendidas pelo prefixo \texttt{0xE0}). O mouse PS/2 é habilitado enviando-se o comando auxiliar \texttt{0xA8} na porta \texttt{0x64} e o comando de ativação de pacotes \texttt{0xF4} via byte \texttt{0xD4}, disparando a \texttt{IRQ12} (vetor 44) com pacotes de 3 bytes (Byte 0: botões e bits de sinal X/Y; Byte 1: delta X; Byte 2: delta Y).
+\end{enumerate}
+
+\subsection{Como Adaptar para Outro Hardware (Teclado, Mouse e Áudio)}
+\begin{itemize}
+    \item \textbf{Teclado e Mouse USB em PCs Reais sem Porta PS/2}: Computadores modernos utilizam mouses e teclados conectados em portas USB controladas por chips \textbf{xHCI} (USB 3.0) ou \textbf{EHCI} (USB 2.0) no barramento PCI. Existem duas abordagens para execução em um PC físico:
+    \begin{enumerate}
+        \item \textit{Solução imediata sem alteração de código}: Ativar na BIOS/UEFI da placa-mãe a opção \textbf{``USB Legacy Support''} ou \textbf{``Port 60/64 Emulation''}. O próprio firmware da placa-mãe intercepta os pacotes USB via SMM e emula de forma transparente as portas \texttt{0x60} e \texttt{0x64} do controlador PS/2 8042 para o kernel.
+        \item \textit{Solução nativa}: Implementar um driver PCI para o controlador xHCI (classe PCI \texttt{0x0C}, subclasse \texttt{0x03}, interface \texttt{0x30}) operando sobre o protocolo \textit{USB HID Boot Protocol}.
+    \end{enumerate}
+    \item \textbf{Áudio Digital Moderno (AC'97 / Intel HD Audio)}: Computadores e notebooks recentes frequentemente não possuem o transdutor piezoelétrico do PC Speaker conectado à porta \texttt{0x61}. Para emitir áudio nos alto-falantes ou fones de ouvido de um PC moderno, deve-se substituir \texttt{sound.c} por um driver PCI para \textbf{Intel High Definition Audio (HDA)} ou \textbf{AC'97}, preenchendo buffers de amostras PCM na memória RAM e transferindo-os via DMA (\textit{Direct Memory Access}).
+\end{itemize}
+
+\section{Etapa 7: Armazenamento em Disco (ATA PIO) e Sistema de Arquivos MIGFS}
+
+\subsection{Fundamentação Teórica}
+Para que arquivos criados pelo usuário persistam após o desligamento da máquina, o sistema operacional requer duas camadas distintas: um \textbf{driver de dispositivo de bloco} (capaz de ler e gravar setores numerados linearmente no disco rígido, segundo o esquema \textit{Logical Block Addressing} -- LBA) e um \textbf{sistema de arquivos} (que organiza esses setores brutos em uma estrutura lógica de diretórios, nomes de arquivos, tamanhos, carimbos de tempo e blocos de dados).
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{ata.c} e \texttt{migfs.c})}
+\textbf{Passo 7.1 --- Driver de Disco ATA/IDE PIO de 28 bits (\texttt{drivers/disk/ata.c})}: A comunicação com o controlador IDE primário ocorre através das portas \texttt{0x1F0} a \texttt{0x1F7}. Para ler ou gravar um setor LBA de 512 bytes:
+\begin{enumerate}
+    \item Aguarda-se o bit 7 (\texttt{BSY} -- Busy) da porta de status (\texttt{0x1F7}) atingir zero.
+    \item Envia-se \texttt{0xE0 | ((lba >{}> 24) \& 0x0F)} para a porta de seleção de drive/cabeça (\texttt{0x1F6}), ativando o modo LBA no disco Master.
+    \item Envia-se a quantidade de setores para \texttt{0x1F2} e os 24 bits inferiores do endereço LBA para as portas \texttt{0x1F3}, \texttt{0x1F4} e \texttt{0x1F5}.
+    \item Envia-se o comando \texttt{0x20} (\textit{Read Sectors}) ou \texttt{0x30} (\textit{Write Sectors} seguido de \textit{Cache Flush} \texttt{0xE7}) para a porta \texttt{0x1F7}, aguarda-se o bit 3 (\texttt{DRQ} -- Data Request) subir e transferem-se 256 palavras de 16 bits (512 bytes) pela porta de dados \texttt{0x1F0} utilizando \texttt{inw()} ou \texttt{outw()}.
+\end{enumerate}
+
+\textbf{Passo 7.2 --- O Sistema de Arquivos Hierárquico MIGFS (\texttt{fs/migfs.c})}: Como os primeiros 1.025 setores do disco (LBA 0 para o MBR e LBA 1 a 1024 para os 512 KB reservados ao kernel) abrigam o código de inicialização e o núcleo, posiciona-se a partição do \textbf{MIGFS} a partir do setor \textbf{LBA 1025}:
+\begin{itemize}
+    \item \textbf{Superbloco (LBA 1025)}: Contém a assinatura mágica \texttt{0x4D494746} (\texttt{"MIGF"}), versão do sistema de arquivos, total de arquivos ativos (\texttt{file\_count}) e o ponteiro global para o próximo setor livre de dados (\texttt{next\_free\_lba}).
+    \item \textbf{Tabela de Descritores / Inodes (LBA 1026 a 1033)}: Ocupa 8 setores (64 entradas de 64 bytes), nos quais cada descritor (\texttt{migfs\_disk\_entry\_t}) armazena o caminho/nome do arquivo ou diretório (até 32 bytes), tamanho exato em bytes (\texttt{size}), flags de atributo (\texttt{READONLY}, \texttt{SYSTEM}, \texttt{DIRECTORY}), setor físico inicial (\texttt{start\_sector}), quantidade de setores ocupados (\texttt{sector\_count}) e os carimbos de tempo UNIX (\texttt{created\_time} e \texttt{modified\_time}) obtidos do driver RTC.
+    \item \textbf{Política de Alocação de Blocos de Dados (LBA 1035+)}: O MIGFS adota uma arquitetura híbrida de \textbf{alocação contígua por extensões (\textit{contiguous extent allocation})} em disco combinada com cache dinâmico em RAM (alocado no KHeap). Cada inode aponta diretamente para sua extensão contígua de setores ($\lceil \text{size} / 512 \rceil$ setores a partir de \texttt{start\_sector}), eliminando o custo de travessia de listas encadeadas (como na tabela FAT) ou de blocos indiretos durante leituras de arquivos grandes (como a ROM de 1 MB). Na gravação e sincronização (\texttt{migfs\_sync\_to\_disk()}), o sistema realoca e compacta sequencialmente as extensões ativas a partir do \texttt{LBA 1035}, erradicando a fragmentação externa em disco.
+\end{itemize}
+
+\begin{table*}[t]
+\caption{Matriz de Portabilidade do migOS para Outras Arquiteturas e Hardwares Reais}
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.2cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{3.75cm} >{\raggedright\arraybackslash}p{3.75cm} >{\raggedright\arraybackslash}p{3.5cm}}
+\toprule
+\textbf{Subsistema} & \textbf{Arquivo no GitHub} & \textbf{PC Real x86 (BIOS Legacy)} & \textbf{PC Moderno x86\_64 (UEFI)} & \textbf{Arquitetura ARM (Raspberry Pi)} \\
+\midrule
+Inicialização (Boot) & \texttt{boot/boot.asm} & Manter \texttt{boot.asm} + adicionar tabela de partição MBR de 64 bytes & Substituir por App EFI (\texttt{BOOTX64.EFI}) usando \texttt{ExitBootServices()} & Remover \texttt{boot.asm}; firmware GPU carrega \texttt{kernel8.img} em \texttt{0x80000} \\
+\addlinespace[2pt]
+Comunicação E/S & \texttt{arch/i386/io.h} & Manter instruções \texttt{inb}/\texttt{outb} & Manter \texttt{inb}/\texttt{outb} + suporte a MMIO & Substituir por ponteiros voláteis em endereços físicos MMIO \\
+\addlinespace[2pt]
+Proteção e Interrupções & \texttt{gdt.c}, \texttt{idt.c}, \texttt{pic.c} & Manter GDT/IDT/PIC (ou ativar Local APIC) & GDT 64-bit, IDT de 16 bytes e controlador Local APIC / IO-APIC & Substituir por \texttt{VBAR\_EL1} (Vector Table) e controlador ARM GIC \\
+\addlinespace[2pt]
+Descoberta e Paginação RAM & \texttt{pmm.c}, \texttt{vmm.c} & Consultar mapa de RAM via BIOS \texttt{INT 0x15, EAX=0xE820} & Ler \texttt{GetMemoryMap()} da UEFI e usar paginação de 4 níveis (\texttt{PML4}) & Ler \textit{Device Tree Blob} (DTB) e configurar \texttt{TTBR0\_EL1} / \texttt{TTBR1\_EL1} \\
+\addlinespace[2pt]
+Temporizador e Syscalls & \texttt{timer.c}, \texttt{syscall.c} & Manter PIT 8254 e \texttt{int 0x80} (ou \texttt{sysenter}) & Usar APIC Timer / HPET e instrução \texttt{syscall} via MSRs & Usar ARM Generic Timer (\texttt{CNTP\_TVAL}) e instrução \texttt{svc \#0} \\
+\addlinespace[2pt]
+Teclado e Mouse & \texttt{keyboard.c}, \texttt{mouse.c} & Ativar \textit{USB Legacy Support} na BIOS ou criar driver USB xHCI & Driver PCI para controlador USB xHCI (HID Boot Protocol) & Driver USB DesignWare (DWC2) ou comunicação serial UART \\
+\addlinespace[2pt]
+Armazenamento em Disco & \texttt{drivers/disk/ata.c} & Ativar modo IDE na BIOS ou adaptar para SATA AHCI (\texttt{BAR5}) & Substituir \texttt{ata.c} por driver PCI AHCI (SATA) ou filas NVMe & Substituir \texttt{ata.c} por driver EMMC / SDHOST (\texttt{CMD17}/\texttt{CMD24}) \\
+\addlinespace[2pt]
+Adaptador de Vídeo & \texttt{drivers/bga/bga.c}, \texttt{fb.c} & VESA VBE 2.0 + EDID (\texttt{INT 10h}) no Stage 2 + PAT WC & Obter Framebuffer LFB via protocolo UEFI GOP & Solicitar Framebuffer via interface Mailbox da GPU VideoCore \\
+\addlinespace[2pt]
+Interface de Rede & \texttt{drivers/net/e1000.c} & Driver PCI Intel \texttt{e1000} ou Realtek \texttt{RTL8139/8168} & Driver PCIe \texttt{e1000e}/\texttt{igb}, \texttt{virtio-net} ou \texttt{RTL8168} & Driver MMIO Gigabit GENET / \texttt{SMSC9514} via Device Tree \\
+\bottomrule
+\end{tabular}
+\label{tab:portabilidade}
+\end{center}
+\end{table*}
+
+\subsection{Como Adaptar para Outro Hardware (Discos SATA, NVMe e SD)}
+\begin{itemize}
+    \item \textbf{Controladores SATA em Modo AHCI (PCs Modernos)}: Placas-mãe modernas utilizam o padrão \textbf{AHCI} (\textit{Advanced Host Controller Interface}) para discos SATA. Caso a BIOS possua a opção \textit{``SATA Mode: IDE / Compatibility''}, o driver \texttt{ata.c} funcionará diretamente sem nenhuma alteração. Para operar em modo AHCI nativo, deve-se localizar o controlador SATA no barramento PCI (Classe \texttt{0x01}, Subclasse \texttt{0x06}), ler o registrador \texttt{BAR5} (\texttt{ABAR} -- AHCI Base Memory Register) e configurar na RAM as estruturas \textit{Command List} e \textit{FIS (Frame Information Structure)}, disparando transferências via DMA sem utilizar as portas legadas \texttt{0x1F0}.
+    \item \textbf{SSDs M.2 NVMe}: Discos NVMe (Classe PCI \texttt{0x01}, Subclasse \texttt{0x08}) não emulam portas IDE. Para adaptar \texttt{ata.c} para NVMe, deve-se mapear o \texttt{BAR0} do dispositivo PCI Express e criar pares de filas circulares na RAM (\textit{Submission Queue} e \textit{Completion Queue}), notificando o SSD por meio de escrita em registradores \textit{Doorbell}. Notavelmente, como o módulo \texttt{migfs.c} é totalmente desacoplado do hardware e invoca apenas \texttt{ata\_read\_sectors(lba, count, buf)} e \texttt{ata\_write\_sectors(lba, count, buf)}, \textbf{nenhuma linha do sistema de arquivos MIGFS precisa ser alterada}: basta substituir a implementação dessas duas primitivas.
+    \item \textbf{Cartão MicroSD em ARM / Raspberry Pi}: Substituem-se as duas funções de leitura e escrita de setor em \texttt{ata.c} por comandos enviados ao controlador \textbf{EMMC / SDHOST} via registradores MMIO (\texttt{CMD17} para ler um bloco de 512 bytes e \texttt{CMD24} para gravar).
+\end{itemize}
+
+\section{Etapa 8: Gráficos True Color (PCI BGA 32-bit), Double Buffering e GUI System 7}
+
+\subsection{Fundamentação Teórica}
+Nos primórdios da computação pessoal, o modo gráfico VGA padrão (\texttt{Mode 13h}) oferecia apenas $320 \times 200$ pixels com 256 cores indexadas no endereço \texttt{0xA0000}, pois a janela de memória de vídeo abaixo de 1 MB possuía apenas 64 KB. Para exibir uma interface gráfica moderna em alta resolução, como $640 \times 480$ em \textbf{32 bits por pixel (True Color ARGB)}, cada quadro de tela exige:
+\begin{equation}
+640 \times 480 \times 4\text{ bytes} = 1.228.800\text{ bytes } (\approx 1,17\text{ MB})
+\label{eq:vram}
+\end{equation}
+
+Conforme demonstra a Equação~\ref{eq:vram}, um único quadro ultrapassa em quase 20 vezes o tamanho da janela VGA legada de 64 KB. A solução arquitetural consiste em mapear toda a memória da placa de vídeo como um vetor contínuo na faixa superior do espaço de 32 bits (tipicamente acima de \texttt{0xE0000000} ou \texttt{0xFD000000}), técnica conhecida como \textbf{Linear Framebuffer (LFB)}, descoberta dinamicamente pela varredura do barramento PCI.
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{bga.c} e \texttt{gui.c})}
+\textbf{Passo 8.1 --- Escaneamento do Barramento PCI e Inicialização BGA (\texttt{drivers/bga/bga.c})}: O barramento PCI é consultado escrevendo-se um endereço de configuração de 32 bits na porta \texttt{0xCF8} (\texttt{CONFIG\_ADDRESS}) e lendo-se o resultado na porta \texttt{0xCFC} (\texttt{CONFIG\_DATA}). Varrem-se os barramentos e dispositivos procurando pelo identificador da placa gráfica Bochs/QEMU BGA (\texttt{Vendor ID = 0x1234}, \texttt{Device ID = 0x1111}). Ao localizá-la, lê-se o registrador \texttt{BAR0} (offset \texttt{0x10} do espaço PCI), obtendo-se o endereço físico exato do \textit{Linear Framebuffer} (\texttt{0xFD000000}). Em seguida, programam-se os registradores BGA (portas \texttt{0x01CE} e \texttt{0x01CF}) para configurar $640 \times 480 \times 32\text{ bpp}$ com LFB habilitado.
+
+\textbf{Passo 8.2 --- Pipeline de Double Buffering}: Caso o fundo da tela, as janelas e o cursor fossem desenhados diretamente na memória da placa de vídeo (\texttt{0xFD000000}), o observador perceberia cintilação visual (\textit{tearing/flickering}). Por isso, mantém-se um \texttt{backbuffer} em memória RAM de $640 \times 480 \times 4$ bytes alocado no KHeap. Toda a cena é composta primeiramente no \texttt{backbuffer} (seguindo a ordem do algoritmo do pintor: 1. Fundo pontilhado \textit{50\% Gray Stipple}; 2. Janelas e sombras; 3. Ícones do Desktop; 4. Barra de menus superior e relógio RTC; 5. Sprite do cursor do mouse) e, ao final do quadro, transferida em bloco (\texttt{bga\_blit()}) para a VRAM.
+
+\textbf{Passo 8.3 --- O Gerenciador de Janelas Mac OS System 7 e App Desenho (\texttt{gui/gui.c})}: Construiu-se um ambiente gráfico completo com janelas arrastáveis, barras de título com listras horizontais (\textit{pinstripes}), menus suspensos interativos, gerenciador de arquivos visual (\textbf{migOS HD}), editor de textos (\textbf{TextEdit}) e o aplicativo de pintura \textbf{Desenho} (inspirado no clássico \textit{MacPaint} de 1984, utilizando o algoritmo de interpolação de linha de Bresenham para garantir traços contínuos mesmo sob movimentação rápida do mouse). A Figura~\ref{fig:gui_system7} apresenta o ambiente gráfico em execução a $640 \times 480 \times 32\text{ bpp}$, exibindo a integração direta entre o gerenciador de janelas e a partição persistente MIGFS no disco ATA.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\columnwidth]{artigo_img/mios_GUI.png}
+\caption{Interface gráfica do migOS inspirada no Mac OS System 7 ($640\times480\times32\text{ bpp}$ via BGA Linear Framebuffer), exibindo ícones de área de trabalho, barra de menu superior com relógio de tempo de atividade, editor de textos \textbf{TextEdit} em segundo plano e o gerenciador de arquivos \textbf{migOS HD} listando diretórios, scripts e imagens de ROM (1 MB) armazenados no sistema de arquivos MIGFS.}
+\label{fig:gui_system7}
+\end{figure}
+
+\subsection{Como Adaptar para Outro Hardware (Placa de Vídeo Real)}
+\begin{itemize}
+    \item \textbf{Importante}: O adaptador BGA (\texttt{0x1234:0x1111}) existe apenas em máquinas virtuais (QEMU, Bochs e VirtualBox). Caso a imagem seja gravada em um pendrive para inicialização em um notebook ou desktop físico equipado com GPU Intel HD Graphics, AMD Radeon ou NVIDIA GeForce, o dispositivo \texttt{0x1234:0x1111} não estará presente no barramento PCI.
+    \item \textbf{Como adaptar para PC Real com BIOS Legacy (VESA VBE 2.0/3.0)}: Placas de vídeo reais possuem interfaces proprietárias complexas, mas implementam universalmente o padrão \textbf{VESA BIOS Extensions (VBE)}. Para adaptar o migOS a qualquer placa de vídeo real sob BIOS, devem-se adicionar cerca de 25 linhas no arquivo \texttt{boot/boot.asm} \textit{antes} de ingressar no Modo Protegido: invoca-se a interrupção \texttt{INT 0x10, AX=0x4F01} para consultar a estrutura \texttt{ModeInfoBlock} do modo $640 \times 480 \times 32\text{ bpp}$ (lendo-se o endereço físico do LFB no offset \texttt{0x28} dessa estrutura) e chama-se \texttt{INT 0x10, AX=0x4F02, BX=0x4112} para ativar o modo gráfico. No arquivo \texttt{bga.c}, basta apontar o ponteiro \texttt{lfb\_ptr} para esse endereço descoberto via VESA, sem necessidade de alterar nenhuma linha de \texttt{gui.c}.
+    \item \textbf{Como adaptar para PC Real com UEFI (GOP --- Graphics Output Protocol)}: Em sistemas UEFI, substitui-se a inicialização de \texttt{bga.c} por uma consulta ao protocolo \texttt{EFI\_GRAPHICS\_OUTPUT\_PROTOCOL} no bootloader UEFI, passando-se \texttt{Gop->Mode->FrameBufferBase} para o kernel.
+    \item \textbf{Como adaptar para Raspberry Pi (VideoCore Mailbox)}: Solicita-se um framebuffer de $640 \times 480 \times 32\text{ bpp}$ enviando uma mensagem estruturada para o canal 8 (\textit{Property Tags}) da interface \textbf{Mailbox} da GPU VideoCore.
+\end{itemize}
+
+\section{Etapa 9: Aplicações de Nível Superior, Emulador de Game Boy e Avaliação Experimental}
+
+\subsection{Fundamentação Teórica}
+A validação definitiva de um sistema operacional consiste em demonstrar que suas abstrações de hardware (memória dinâmica, sistema de arquivos, temporização, vídeo e entrada) são suficientemente robustas e eficientes para sustentar aplicações complexas em tempo real sem o auxílio de qualquer sistema hospedeiro.
+
+\subsection{Passo a Passo no Hardware de Referência (\texttt{shell/}, \texttt{games/}, \texttt{interpreter/} e \texttt{emulator/})}
+\begin{enumerate}
+    \item \textbf{Shell Avançado, Interpretador e Aplicações de Modo Texto (\texttt{shell/shell.c}, \texttt{interpreter/txt\_interp.c} e \texttt{games/snake.c})}: O terminal oferece um buffer histórico contínuo de 120 linhas com barra de rolagem lateral controlada pela roda do mouse ou teclado, preenchimento automático via \texttt{Tab}, editor de texto em tela cheia (\texttt{edit}), interpretador de scripts \texttt{.txt} dotado de um analisador sintático descendente recursivo (\textit{Recursive Descent Parser}) para expressões matemáticas (\texttt{calc}) e jogos clássicos em modo texto controlado por temporização PIT e áudio PC Speaker, como o \textbf{migOS Snake Game} (\texttt{kernel/games/snake.c}). As Figuras~\ref{fig:shell_comandos} e~\ref{fig:snake_game} ilustram, respectivamente, o conjunto de comandos interativos do shell e a execução do jogo Snake em modo texto colorido VGA.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[trim=473bp 179bp 467bp 216bp, clip, width=\columnwidth]{artigo_img/migos_teminal_comandos.png}
+\caption{Shell interativo do migOS exibindo a listagem do comando \texttt{help}, que engloba utilitários de manipulação de diretórios e arquivos no MIGFS (\texttt{ls}, \texttt{cd}, \texttt{mkdir}, \texttt{cp}, \texttt{mv}, \texttt{rm}, \texttt{sync}), editor visual (\texttt{edit}/\texttt{nano}), interpretador de scripts (\texttt{run}), avaliador matemático (\texttt{calc}), diagnóstico de memória (\texttt{meminfo}) e inicialização da GUI e do emulador.}
+\label{fig:shell_comandos}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.92\columnwidth]{artigo_img/migos_snakeGame.png}
+\caption{Execução do jogo nativo \textbf{migOS Snake Game} (\texttt{kernel/games/snake.c}) sobre a matriz de vídeo VGA $80\times25$, utilizando leitura não bloqueante do teclado PS/2, controle de cadência via temporizador PIT a 100 Hz e efeitos sonoros no PC Speaker.}
+\label{fig:snake_game}
+\end{figure}
+
+    \item \textbf{Port Bare-Metal do Emulador de Game Boy (\texttt{emulator/gameboy.c})}: Portou-se o núcleo de emulação de Nintendo Game Boy (\textit{Peanut-GB} \cite{peanutgb}, que emula o processador Sharp LR35902 a 4,19 MHz, a PPU gráfica e os controladores de cartucho MBC1/MBC3/MBC5) para o ambiente \textit{freestanding} do migOS, conforme ilustrado na Figura~\ref{fig:pokemon_gb}.
+    \begin{itemize}
+        \item \textit{Justificativa Arquitetural (Execução em Ring 0 vs. Ring 3)}: Embora o migOS disponha de suporte completo a processos em Ring 3 com tabelas de páginas isoladas e chamadas de sistema via \texttt{int 0x80} (validados pelos processos \texttt{user\_demo\_app}, \texttt{bad\_process\_pf} e \texttt{priv\_violator\_gp} descritos na Seção~VII), optou-se deliberadamente por executar o subsistema gráfico System 7 e o emulador de Game Boy em \textbf{Ring 0 (Kernel Mode)}. Essa decisão de engenharia fundamenta-se no custo de transferência de memória: a $60\text{ FPS}$ na resolução $640 \times 480 \times 32\text{ bpp}$, um processo em Ring 3 precisaria transferir $1,17\text{ MB}$ por quadro ($\approx 70,3\text{ MB/s}$) através da barreira de syscall \texttt{int 0x80} e da rotina de verificação de páginas \texttt{syscall\_validate\_user\_buffer()}. A execução em Ring 0 permite renderização \textit{zero-copy} por linha de varredura (\texttt{gb\_lcd\_draw\_line\_cb}) diretamente no \texttt{backbuffer} alocado no KHeap e transferência em bloco imediata para o LFB PCI (\texttt{0xFD000000}), além de leitura determinística de baixa latência dos eventos de teclado PS/2.
+        \item \textit{Memória e Vídeo}: Em vez de alocar a ROM (1 MB) e a SRAM (32 KB) na seção estática \texttt{.bss} (o que violaria o teto de 640 KB da memória baixa x86), toda a estrutura \texttt{gb\_s}, o buffer da ROM, a SRAM e o \texttt{backbuffer} são alocados dinamicamente no \textbf{KHeap} via \texttt{kmalloc()}, com escalonamento (\textit{upscaling} $2\times$ para $320 \times 288$) centralizado na moldura de $640 \times 480$.
+        \item \textit{Persistência de Save Games}: A RAM de bateria do cartucho de \textbf{Pokémon Red} (32 KB) é lida e gravada diretamente no sistema de arquivos \textbf{MIGFS} sobre o disco rígido ATA (\texttt{pokemon.sav}), preservando o progresso do jogador entre reinicializações da máquina.
+    \end{itemize}
+\end{enumerate}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[trim=475bp 185bp 468bp 219bp, clip, width=0.92\columnwidth]{artigo_img/migos_pokemon.png}
+\caption{Emulador de Nintendo Game Boy (\textit{Peanut-GB}) executando em modo \textit{bare-metal} sobre o migOS a 60 FPS no framebuffer linear BGA ($640\times480\times32\text{ bpp}$ com escalonamento $2\times$), carregando a ROM de 1 MB de \textit{Pokémon Red} (exibindo o diálogo inicial do Professor Oak) diretamente do sistema de arquivos MIGFS.}
+\label{fig:pokemon_gb}
+\end{figure}
+
+\section{Etapa 10: Evolução para Hardware Real (v0.6), Vídeo Full HD via EDID e Instalador Gráfico (\texttt{migOS Setup})}
+
+\subsection{Bootloader em Dois Estágios, Adaptador EDID e Aceleração de Vídeo}
+Para permitir que o migOS execute tanto em monitores modernos de 27 polegadas ($1920\times1080$ ou $2560\times1440$) quanto diretamente em computadores e notebooks reais fabricados até 2015, o processo de inicialização evoluiu para um bootloader em dois estágios (\texttt{boot/boot.asm} no LBA 0 + \texttt{boot/stage2.asm} nos LBAs 1..8). O Stage 2 consulta o mapa real de memória física via \texttt{BIOS INT 15h AX=E820h} (suportando até 4 GB de RAM), carrega o kernel diretamente no endereço físico de 1 MB (\texttt{0x00100000}) --- eliminando o limite de 640 KB da memória convencional --- e lê o bloco \textbf{EDID} de 128 bytes do monitor via VBE DDC (\texttt{INT 10h AX=4F15h}) para selecionar automaticamente o modo VESA VBE 32-bit com encaixe 1:1 nativo.
+
+No kernel, o driver de vídeo (\texttt{fb.c}, \texttt{bga.c} e \texttt{gpu.c}) complementa o Stage 2 lendo também o EDID exposto pelo BAR2 MMIO da VGA QEMU/Bochs, permitindo ajuste imediato de resolução em tempo real pelo comando \texttt{display} (incluindo fonte escalável $1\times$/$2\times$ HiDPI em \texttt{vga.c}). Além disso, a ativação de \textbf{PAT Write-Combining (WC)} no registrador \texttt{MSR IA32\_PAT} combinada à cópia vetorial \textbf{SSE2 128-bit} acelera drasticamente a escrita no framebuffer de alta resolução.
+
+\subsection{Instalador Disco-a-Disco (\texttt{migOS Setup}) e Boot Independente}
+Para viabilizar a instalação persistente em HDs e SSDs reais (IDE ATA multi-drive e SATA AHCI com DMA EXT em \texttt{ahci.c} e \texttt{disk.c}), foi construído o assistente gráfico fullscreen \textbf{migOS Setup} (\texttt{kernel/installer/setup.c}), acionado automaticamente quando o superbloco MIGFS apresenta a flag \texttt{MIGFS\_SB\_FLAG\_INSTALL\_MEDIA} (\texttt{0x01}). O instalador conduz o usuário por seis telas interativas com suporte a teclado, mouse e touchpad de notebook (Synaptics/ALPS):
+
+\begin{itemize}
+    \item \textbf{Boas-vindas e Verificação de Hardware (Figs.~\ref{fig:setup_welcome} e~\ref{fig:setup_hw})}: exibe as opções de instalação ou execução \textit{Live} e audita CPU (SSE2), memória E820 (255 MB), GPU em $1920\times1080\times32$ com PAT WC, apontador PS/2 e todas as unidades de disco detectadas.
+    \item \textbf{Seleção de Disco e Gravação Real (Figs.~\ref{fig:setup_disk}, \ref{fig:setup_prog} e~\ref{fig:setup_done})}: distingue a mídia de boot (16 MB) do HD destino (32 MB), exige confirmação explícita por \textit{checkbox}, grava sequencialmente Stage 1 (MBR), Stage 2, Kernel (480 KB), gera \texttt{/system.cfg}, sincroniza o MIGFS com a flag \texttt{MIGFS\_SB\_FLAG\_INSTALLED} (\texttt{0x02}) e executa releitura de verificação da assinatura \texttt{0x55AA} e do superbloco.
+    \item \textbf{Boot Autônomo pelo HD Instalado (Fig.~\ref{fig:boot_hd})}: removida a mídia de instalação (\texttt{.\textbackslash build.ps1 -BootInstalled}), o sistema inicializa diretamente do HD de 32 MB, pula o instalador e carrega o perfil salvo (\texttt{miguel@migOS-PC}).
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/01_setup_boas_vindas.png}
+\caption{Tela 1 do instalador gráfico \textit{migOS v0.6 Setup} executando em tela cheia nativa $1920\times1080\times32\text{ bpp}$ (16:9), oferecendo instalação em disco rígido ou inicialização \textit{Live} (Desktop ou Shell).}
+\label{fig:setup_welcome}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/02_setup_hardware.png}
+\caption{Tela 2 do \textit{migOS Setup} (Verificação de Compatibilidade): confirma CPU com SSE2 ativo, 255 MB de RAM física detectados via BIOS E820, vídeo $1920\times1080\times32$ [16:9 Widescreen] com PAT WC e duas unidades de disco IDE detectadas.}
+\label{fig:setup_hw}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/03_setup_disco_destino.png}
+\caption{Tela 3 (Seleção de Disco Destino): o Disco 0 (16 MB) é identificado como mídia de boot, o Disco 1 (32 MB) é selecionado como destino e o \textit{checkbox} de confirmação impede sobrescritas acidentais.}
+\label{fig:setup_disk}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/05_setup_instalacao_progresso.png}
+\caption{Tela 5 (Instalação em Progresso a 22\%): gravação ao vivo do bootloader Stage 1 (MBR), Stage 2 (E820+VBE) e cópia em blocos do núcleo do migOS para o disco rígido destino.}
+\label{fig:setup_prog}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/06_setup_concluido.png}
+\caption{Tela 6 (Instalação Concluída): confirma a gravação e a verificação pós-escrita no disco destino com os dados personalizados (\texttt{miguel@migOS-PC}), pronta para reinicialização.}
+\label{fig:setup_done}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/07_boot_hd_instalado_shell.png}
+\caption{Boot autônomo exclusivo pelo HD virtual instalado de 32 MB (sem a mídia de instalação): resolução $1920\times1080$ (VBE+EDID+WC), prompt \texttt{migOS-PC:/>} e saída dos comandos \texttt{hwinfo} e \texttt{lsblk} exibindo o HD como \texttt{[BOOT / MIGFS]}.}
+\label{fig:boot_hd}
+\end{figure}
+
+\subsection{Desktop System 7 Full HD, Cabeçalho Integrado e Snake Clássico}
+Na v0.6, a barra de menus superior da GUI (\texttt{kernel/gui/gui.c}) passou a contar com todos os botões operacionais (\texttt{migOS}, \texttt{File}, \texttt{Edit}, \texttt{View}, \texttt{Special}, \texttt{Help}, \textbf{\texttt{System Monitor}}, indicador de rede \textbf{\texttt{NET: ON/OFF}} e relógio \textbf{CMOS RTC}). Como ilustram as Figs.~\ref{fig:gui_sysmon_hdr}, \ref{fig:gui_help} e~\ref{fig:gui_multi}, o \texttt{System Monitor} foi integrado diretamente ao cabeçalho com telemetria ao vivo e troca rápida de perfil de energia, o menu \texttt{Help} abre a janela interativa de guia e atalhos, e a resolução Full HD comporta seis aplicativos simultâneos sem sobreposição. O jogo clássico \texttt{Snake} em caracteres ASCII (Fig.~\ref{fig:snake_full}) foi igualmente adaptado à tela cheia com fonte retrô $2\times$ e temporização exata diretamente pelo PIT a 100 Hz (180 ms por passo), eliminando variações de velocidade e corrigindo definitivamente a tela de \textit{Game Over}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/18_gui_header_system_monitor.png}
+\caption{Botão \texttt{System Monitor} integrado ao cabeçalho superior da GUI em $1920\times1080$, exibindo telemetria ao vivo (CPU, RAM E820, PAT WC), seleção de perfil de energia e abertura sob demanda da janela de gráficos.}
+\label{fig:gui_sysmon_hdr}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/21_gui_menu_help_e_guia.png}
+\caption{Menu \texttt{Help} funcional no cabeçalho superior combinado à janela interativa \textit{Help - Guia do migOS v0.6} com abas clicáveis de Guia de Uso e Atalhos de Teclado.}
+\label{fig:gui_help}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/17_gui_menu_special_multijanelas.png}
+\caption{Visão panorâmica da interface gráfica System 7 em $1920\times1080$ com o menu \texttt{Special} aberto e seis janelas simultâneas: \textit{System Profile}, \textit{System Monitor}, \textit{migOS HD}, \textit{TextEdit}, \textit{Desenho} e o emulador \textit{Pokémon Red (migBoy)}.}
+\label{fig:gui_multi}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/22_snake_fullscreen_gameplay.png}
+\caption{\textit{migOS Snake Game} clássico em caracteres ASCII adaptado à tela cheia $1920\times1080$ com fonte retrô $2\times$ e cadência estável de 180 ms/passo controlada pelo contador real do PIT 100 Hz.}
+\label{fig:snake_full}
+\end{figure}
+
+\section{Etapa 11: Subsistema de Rede Bare-Metal (\texttt{e1000} + TCP/IP), Firewall (\texttt{migFW}), Privacidade (\texttt{migShield}) e Análise de Pacotes (\texttt{migShark})}
+
+\subsection{Fundamentação Teórica e Driver PCI Intel PRO/1000 (\texttt{e1000.c})}
+A comunicação em rede representa uma das camadas mais complexas de um sistema operacional, pois envolve a programação direta de controladores PCI com acesso direto à memória (DMA) combinada ao encapsulamento rigoroso de protocolos padronizados pelas RFCs da Internet \cite{intel_e1000, rfc791, rfc2131}. Inspirado no modelo de subsistema de rede do Linux (\texttt{drivers/net/ethernet/intel/e1000}), o migOS implementa o driver completo da placa \textbf{Intel PRO/1000 MT (\texttt{82540EM}, PCI \texttt{0x8086:0x100E})} em \texttt{kernel/drivers/net/e1000.c}:
+
+\begin{enumerate}
+    \item \textbf{Enumeração PCI e MMIO sem Cache}: o scanner PCI (\texttt{pci.c}) localiza dispositivos da classe de rede (\texttt{Class 0x02}), ativa \textit{Bus Mastering} e mapeia o \texttt{BAR0} (128 KB) via \texttt{vmm\_ioremap} com a flag \texttt{VMM\_PAGE\_CACHE\_DISABLE} para acesso determinístico aos registradores de controle.
+    \item \textbf{Leitura de MAC e Link Físico}: o endereço MAC de 6 bytes é lido da EEPROM (\texttt{EERD 0x0014}) ou dos registradores \texttt{RAL0/RAH0} (\texttt{0x5400/0x5404}), preservando o MAC de fábrica para restauração; o registrador \texttt{STATUS (0x0008)} fornece em tempo real o estado do link (\texttt{LU}) e a velocidade negociada (10/100/1000 Mbps Full-Duplex).
+    \item \textbf{Anéis de Descritores DMA (RX/TX)}: o driver aloca fisicamente via \texttt{pmm\_alloc\_blocks} um anel de 32 descritores de recepção e 8 descritores de transmissão (buffers de 2 KB alinhados em 4 KB), programando \texttt{RDBAL/RDLEN/RDH/RDT/RCTL} e \texttt{TDBAL/TDLEN/TDH/TDT/TCTL}. No QEMU, a opção \texttt{-netdev user,id=net0 -device e1000,netdev=net0} interliga a placa virtual diretamente à rede real do computador hospedeiro.
+\end{enumerate}
+
+\subsection{Pilha TCP/IP Lite (\texttt{net.c}): Ethernet, ARP, IPv4, ICMP, DHCP e DNS}
+Sobre o driver \texttt{e1000} opera a interface lógica \texttt{eth0} (\texttt{kernel/net/net.c}), implementando do zero:
+\begin{itemize}
+    \item \textbf{Ethernet II e ARP (RFC 826)}: enquadramento de pacotes (\texttt{0x0806} ARP e \texttt{0x0800} IPv4), tabela cache de 16 entradas, resolução ativa de MAC (\texttt{net\_arp\_resolve}) e resposta automática a requisições ARP.
+    \item \textbf{IPv4 (RFC 791) e ICMP (RFC 792)}: cálculo de \textit{checksum} de complemento de um (RFC 1071), resposta automática a \textit{Echo Requests} e cliente \texttt{ping} com medição real de latência (RTT) via PIT 100 Hz.
+    \item \textbf{UDP (RFC 768), Cliente DHCP 4-way (RFC 2131) e DNS (RFC 1035)}: no boot, o kernel executa automaticamente a negociação \texttt{DHCPDISCOVER $\rightarrow$ DHCPOFFER $\rightarrow$ DHCPREQUEST $\rightarrow$ DHCPACK}, obtendo IPv4 (\texttt{10.0.2.15}), máscara (\texttt{255.255.255.0}), gateway (\texttt{10.0.2.2}) e servidor DNS (\texttt{10.0.2.3}), além de suportar resolução real de domínios (\texttt{nslookup google.com}) sobre UDP porta 53.
+\end{itemize}
+
+A Fig.~\ref{fig:net_cli} demonstra a detecção automática da placa Intel \texttt{82540EM} no boot, a conexão DHCP e a execução dos comandos estilo Linux \texttt{ifconfig}, \texttt{arp} e \texttt{ping 10.0.2.2 3} (3/3 pacotes recebidos, 0\% de perda, RTT $<10\text{ ms}$). Na interface gráfica (Figs.~\ref{fig:gui_net_hdr} e~\ref{fig:gui_net_mgr}), o cabeçalho exibe o indicador ao vivo \texttt{NET: ON} (verde quando conectado, vermelho quando desconectado) e abre o aplicativo \textbf{Network Security \& migShark} com testes de DHCP, Ping e DNS em tempo real.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/24_rede_shell_ifconfig_ping.png}
+\caption{Subsistema de rede no Terminal: boot exibindo \texttt{[NET] eth0: Intel PRO/1000 MT Desktop (82540EM) | IP 10.0.2.15 (1000 Mbps) | CONECTADO}, seguido pelos comandos \texttt{ifconfig}, tabela \texttt{arp} e \texttt{ping 10.0.2.2 3} com 0\% de perda.}
+\label{fig:net_cli}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/25_gui_header_rede_dropdown.png}
+\caption{Indicador de conectividade \texttt{NET: ON} integrado ao canto superior direito do cabeçalho da GUI ao lado do relógio CMOS RTC, exibindo dropdown verde com status de \texttt{eth0}, IP, gateway e atalhos rápidos.}
+\label{fig:gui_net_hdr}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/26_gui_network_manager.png}
+\caption{Janela \textit{Network Manager - eth0} exibindo placa PCI, endereço MAC, configuração TCP/IP, contadores RX/TX ao vivo e diagnóstico \texttt{[PING OK] Resposta de 10.0.2.2: tempo<10ms TTL=255}.}
+\label{fig:gui_net_mgr}
+\end{figure}
+
+\subsection{Firewall (\texttt{migFW}), Privacidade (\texttt{migShield}) e Analisador de Pacotes (\texttt{migShark})}
+Para dotar o sistema de defesa ativa, mascaramento de identidade na rede local e inspeção profunda de tráfego, foi implementado o módulo \texttt{kernel/net/net\_sec.c} conectado aos ganchos \texttt{net\_sec\_inspect\_rx()} e \texttt{net\_sec\_inspect\_tx()} em cada quadro Ethernet:
+
+\begin{itemize}
+    \item \textbf{Firewall \texttt{migFW} (estilo \texttt{iptables}/\texttt{ufw})}: suporta modos \texttt{OFF}, \texttt{BALANCED} e \texttt{STRICT}, até 16 regras dinâmicas (\texttt{ALLOW}/\texttt{DROP} por direção, protocolo e IP), contadores por regra, log circular de bloqueios e \textbf{proteção Anti-ARP Spoofing}, que trava o par \texttt{Gateway IP $\leftrightarrow$ MAC} após o DHCP e descarta tentativas de falsificação na LAN.
+    \item \textbf{Privacidade \texttt{migShield}}: realiza \textbf{\textit{MAC Address Spoofing} real em hardware} --- gerando um MAC unicast localmente administrado (bit \texttt{0x02}), reprogramando os registradores \texttt{RAL0/RAH0} da \texttt{e1000} e renovando o DHCP ---, além de \textbf{Modo Stealth} (bloqueio silencioso de pings de entrada + randomização de \texttt{IP ID} contra \textit{fingerprinting}), \textbf{\textit{Hostname Cloaking}} (omissão da \textit{Option 12} no DHCP), seleção de \textbf{DNS Privado} (\texttt{1.1.1.1} Cloudflare / \texttt{9.9.9.9} Quad9), \textbf{Modo Pânico} e persistência em \texttt{/system.cfg}.
+    \item \textbf{Analisador \texttt{migShark} (modelo Wireshark)}: inspirado na arquitetura de \textit{dissectors} em camadas do Wireshark \cite{wireshark2026}, captura até 64 quadros brutos em anel circular, aplica filtros por protocolo (\texttt{ALL}, \texttt{ARP}, \texttt{ICMP}, \texttt{DHCP}, \texttt{DNS}, \texttt{DROP}) e apresenta tanto no Terminal (\texttt{shark} / \texttt{shark inspect <id>}) quanto na GUI em 3 painéis a lista colorida, a árvore decodificada (\texttt{Frame $\rightarrow$ Ethernet II $\rightarrow$ IPv4 $\rightarrow$ L4/L7}) e o \textit{Hex + ASCII Payload Inspector}.
+\end{itemize}
+
+As Figs.~\ref{fig:shark_cli}, \ref{fig:gui_fw}, \ref{fig:gui_priv} e~\ref{fig:gui_shark} documentam um teste integrado completo: após o boot inicial (\texttt{10.0.2.15}), o comando \texttt{privacy mac random} reprogramou a placa \texttt{e1000} para o MAC mascarado \texttt{22:ba:04:e4:b6:ca}, fazendo o servidor DHCP reconhecê-la como um novo dispositivo e atribuir um novo endereço IP (\texttt{10.0.2.16}); em seguida, a regra \texttt{fw add drop out icmp} bloqueou efetivamente o pacote \texttt{\#13 DROP ICMP}, cujo cabeçalho Ethernet (já com o MAC mascarado), o \texttt{IP ID} randomizado (\texttt{0x0dd9}) e os bytes brutos foram dissecados em tempo real no \texttt{migShark}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/27_rede_shark_cli_dissector.png}
+\caption{Analisador \texttt{migShark} no Terminal (\texttt{shark} e \texttt{shark inspect 1}): captura colorida registrando o DHCP inicial (\texttt{10.0.2.15}), pings ICMP, renovação DHCP com novo IP (\texttt{10.0.2.16}) após \textit{MAC spoofing}, pacote \texttt{\#13 DROP ICMP} barrado pelo \texttt{migFW} e inspeção em camadas + \textit{Hex/ASCII dump}.}
+\label{fig:shark_cli}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/28_gui_firewall_migfw.png}
+\caption{Aba \textit{Firewall} (\texttt{migFW}) na GUI exibindo modos \texttt{OFF/BALANCED/STRICT}, \texttt{Anti-ARP: ON}, estatísticas (\texttt{PASS=12 | DROP=1}), regra ativa (\texttt{\#1 DROP OUT ICMP hits=1}) e log de pacotes bloqueados.}
+\label{fig:gui_fw}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/29_gui_privacidade_migshield.png}
+\caption{Aba \textit{Privacidade} (\texttt{migShield}) na GUI contrastando o MAC de fábrica (\texttt{52:54:00:12:34:56}) com o MAC ativo mascarado em hardware (\texttt{22:ba:04:e4:b6:ca [MASCARADO!]}), \textit{Stealth ON}, \textit{Hostname Cloaking ON}, DNS \texttt{1.1.1.1} e botão de Modo Pânico.}
+\label{fig:gui_priv}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/30_gui_migshark_pacotes.png}
+\caption{Aba \textit{migShark} na GUI em 3 painéis estilo Wireshark: (1) lista colorida com filtros, (2) árvore \textit{dissector} em camadas do pacote \texttt{\#13 DROP ICMP} exibindo o MAC mascarado e o \texttt{IP ID} randomizado (\texttt{0x0dd9}) e (3) inspetor de bytes brutos em Hex + ASCII.}
+\label{fig:gui_shark}
+\end{figure}
+
+\subsection{Como Adaptar para Outro Hardware (Placas de Rede)}
+Em computadores reais ou ambientes virtualizados com outros controladores de rede, apenas o driver físico de camada 2 (\texttt{kernel/drivers/net/e1000.c}) precisa ser substituído ou complementado, preservando integralmente \texttt{net.c}, \texttt{net\_sec.c} e \texttt{app\_net.c}:
+\begin{itemize}
+    \item \textbf{Realtek RTL8139 / RTL8168 (PCs e notebooks pré-2015)}: implementar driver sobre o \texttt{BAR0} I/O (\texttt{0x10EC:0x8139}) ou MMIO (\texttt{0x10EC:0x8168}), mantendo a mesma interface \texttt{send\_packet} / \texttt{poll\_packet} / \texttt{set\_mac}.
+    \item \textbf{Ambientes KVM/Cloud (\texttt{virtio-net})}: substituir o anel DMA \texttt{e1000} por \textit{Virtqueues} PCI modernas, reduzindo a sobrecarga de emulação.
+    \item \textbf{Plataformas ARM (Raspberry Pi)}: usar o controlador Gigabit Ethernet integrado (\textit{GENET} ou \textit{SMSC9514} USB-Ethernet) mapeado via \textit{Device Tree}.
+\end{itemize}
+
+\subsection{Avaliação Experimental e Métricas Quantitativas (v0.6)}
+Para validar empiricamente o comportamento do migOS v0.6 completo (47 módulos C + 5 arquivos Assembly), foram coletadas métricas reais de compilação, memória E820, vídeo Full HD, disco e rede no ambiente de referência (QEMU x86 com 256 MB de RAM, VGA EDID $1920\times1080$ com 32 MB VRAM, PIT 100 Hz, discos IDE e NIC Intel \texttt{e1000}). A Tabela~\ref{tab:metricas} sintetiza os resultados obtidos.
+
+\begin{table}[!htbp]
+\caption{Métricas Quantitativas e Consumo de Recursos do migOS v0.6}
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{4.15cm} >{\raggedright\arraybackslash}p{3.55cm}}
+\toprule
+\textbf{Métrica / Cenário Avaliado} & \textbf{Valor Medido no Sistema} \\
+\midrule
+Tamanho do Kernel (\texttt{kernel.bin}, 47 mód. C) & $298.164\text{ B}$ ($\approx 291,2\text{ KB}$ / lim. $480\text{ KB}$) \\
+\addlinespace[2pt]
+Endereço de carga do Kernel (Stage 2) & \texttt{0x00100000} (1 MB, sem teto de 640 KB) \\
+\addlinespace[2pt]
+RAM física detectada (BIOS E820) & $255\text{ MB}$ (mapeável até $4\text{ GB}$) \\
+\addlinespace[2pt]
+Resolução nativa adaptada via EDID & $1920\times1080\times32\text{ bpp}$ (VBE+EDID+WC) \\
+\addlinespace[2pt]
+Grade do Terminal Full HD & $240\times67$ ($1\times$) ou $120\times33$ ($2\times$ HiDPI) \\
+\addlinespace[2pt]
+Consumo KHeap com GUI $1920\times1080$ & $\approx 9.528\text{ KB}$ (backbuffer $8,1\text{ MB}$ + apps) \\
+\addlinespace[2pt]
+Custo adicional por Processo Ring 3 & $3$ frames PMM ($12\text{ KB}$: \texttt{CR3}, \texttt{ESP0}, \texttt{ESP3}) \\
+\addlinespace[2pt]
+Taxa de quadros no Emulador Game Boy & $60\text{ FPS}$ ($70.224$ ciclos CPU/quadro) \\
+\addlinespace[2pt]
+Link Ethernet PCI (\texttt{Intel 82540EM}) & $1000\text{ Mbps}$ Full-Duplex (32 RX + 8 TX DMA) \\
+\addlinespace[2pt]
+Negociação DHCP 4-way + ARP Gateway & Automática no boot (\texttt{10.0.2.15} / \texttt{10.0.2.2}) \\
+\addlinespace[2pt]
+Latência ICMP \texttt{ping} ao Gateway & $< 10\text{ ms}$ (3/3 recebidos, $0\%$ perda) \\
+\addlinespace[2pt]
+\textit{MAC Spoofing} + Novo Lease DHCP & $100\%$ efetivo (\texttt{10.0.2.15} $\rightarrow$ \texttt{10.0.2.16}) \\
+\addlinespace[2pt]
+Filtragem Firewall (\texttt{migFW}) & $100\%$ de bloqueio nas regras (\texttt{DROP} + log) \\
+\bottomrule
+\end{tabular}
+\label{tab:metricas}
+\end{center}
+\end{table}
+
+Os resultados da Tabela~\ref{tab:metricas} comprovam a escalabilidade da arquitetura: com apenas $291,2\text{ KB}$ de binário compilado (0 erros e 0 alertas), o migOS executa simultaneamente paginação de dois níveis com PAT WC, framebuffer Full HD de $8,1\text{ MB}$, instalação disco-a-disco verificada, seis janelas gráficas concorrentes e pilha de rede Gigabit com firewall, mascaramento de hardware e inspeção de pacotes em tempo real.
+
+\subsection{Matriz Resumo de Portabilidade entre Arquiteturas}
+Como guia rápido de consulta para a adaptação do migOS a outros ambientes de hardware, a Tabela~\ref{tab:portabilidade} sintetiza quais arquivos do repositório \cite{migosrepo, osdev2026} devem ser modificados e quais tecnologias equivalentes devem ser adotadas em cada plataforma.
+
+\section{Conclusão}
+A construção do \textbf{migOS} a partir de um setor de inicialização em branco até a versão v0.6 --- culminando em suporte a monitores Full HD via EDID, instalador gráfico disco-a-disco, pilha de rede \textit{bare-metal} sobre Intel \texttt{e1000}, firewall \texttt{migFW}, privacidade \texttt{migShield} e analisador de pacotes \texttt{migShark} --- demonstra que os conceitos clássicos de Sistemas Operacionais e Redes de Computadores tornam-se concretos e verificáveis quando implementados diretamente sobre o hardware. Ao separar rigorosamente os mecanismos dependentes da arquitetura x86 (concentrados em \texttt{boot/}, \texttt{kernel/arch/i386/} e nos drivers físicos de vídeo, disco e rede) das políticas de alto nível do sistema operacional (gerência de memória, escalonamento, MIGFS, firewall, privacidade, GUI e aplicações), o projeto consolida um arcabouço modular completo pronto para estudo, extensão e portabilidade entre plataformas.
+
+\section*{Agradecimentos}
+O autor agradece ao orientador Prof. Dr. Maurício Acconcia Dias e ao curso de Engenharia da Computação da FHO --- Fundação Hermínio Ometto pelo incentivo, orientação acadêmica e sugestão de estruturação deste trabalho no formato de tutorial técnico e guia de portabilidade entre plataformas.
+
+\begin{thebibliography}{00}
+\bibitem{tanenbaum2015} A. S. Tanenbaum and H. Bos, \textit{Modern Operating Systems}, 4th ed. Upper Saddle River, NJ, USA: Pearson Prentice Hall, 2015.
+\bibitem{silberschatz2018} A. Silberschatz, P. B. Galvin, and G. Gagne, \textit{Operating System Concepts}, 10th ed. Hoboken, NJ, USA: Wiley, 2018.
+\bibitem{intel2023} Intel Corporation, \textit{Intel 64 and IA-32 Architectures Software Developer's Manual, Volume 3A: System Programming Guide, Part 1}, Order Number 253668, 2023.
+\bibitem{intel_e1000} Intel Corporation, \textit{PCI/PCI-X Family of Gigabit Ethernet Controllers Software Developer's Manual (82540EP/EM, 82545GM/EM)}, Rev. 4.0, 2009.
+\bibitem{rfc791} J. Postel, ``Internet Protocol (IPv4) / Internet Control Message Protocol (ICMP),'' IETF RFC 791 \& RFC 792, 1981.
+\bibitem{rfc2131} R. Droms, ``Dynamic Host Configuration Protocol (DHCP),'' IETF RFC 2131, 1997.
+\bibitem{wireshark2026} Wireshark Foundation, ``Wireshark Developer's Guide --- Packet Dissection Architecture (EPAN),'' 2026. [Online]. Available: https://www.wireshark.org/docs/wsdg\_html\_chunked/
+\bibitem{osdev2026} OSDev Community, ``OSDev.org Wiki --- Expanded Main Page and Hardware Specifications,'' 2026. [Online]. Available: https://wiki.osdev.org/
+\bibitem{peanutgb} M. S. Delahoz, ``Peanut-GB: Single-header Nintendo Game Boy Emulator Library in C99,'' GitHub Repository, 2024.
+\bibitem{migosrepo} M. Pereira, ``migOS --- Sistema Operacional Educacional Bare-Metal x86 (IA-32),'' GitHub Repository, 2026. [Online]. Available: https://github.com/miguelGoncalvss/MigSO
+\end{thebibliography}
+
+\end{document}

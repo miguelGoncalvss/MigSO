@@ -116,7 +116,7 @@ unsigned int isr_handler_c(registers_t* regs) {
     if (regs->int_no == 14) {
         vmm_page_fault_handler(regs);
         if (task_is_multitasking_active()) {
-            return scheduler_tick(regs);
+            return scheduler_yield(regs);
         }
         return (unsigned int)regs;
     }
@@ -159,15 +159,16 @@ unsigned int isr_handler_c(registers_t* regs) {
         print_hex(regs->err_code);
         vga_puts("\n Processo encerrado com segfault (Hardware Isolation ativo - Kernel protegido).\n\n");
 
-        task_exit(-1);
+        task_prepare_exit(-1);
         if (task_is_multitasking_active()) {
-            return scheduler_tick(regs);
+            return scheduler_yield(regs);
         }
         return (unsigned int)regs;
     }
 
-    // 3. Se a excecao ocorreu em Ring 0 (Kernel), entra em Kernel Panic Blue Screen
+    // 3. Se a excecao ocorreu em Ring 0 (Kernel), desativa o escalonador e entra em Kernel Panic
     __asm__ volatile ("cli");
+    task_disable_multitasking();
 
     // Desativa interrupcao do teclado para evitar interferencia visual na tela azul
     pic_mask_irq(1);

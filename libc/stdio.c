@@ -97,12 +97,28 @@ size_t fwrite(const void* ptr, size_t size, size_t count, FILE* stream) {
     size_t total_bytes = size * count;
 
     if (stream->pos + total_bytes > mf->size) {
-        if (migfs_write(mf->name, mf->data, stream->pos + total_bytes) != 0) {
+        size_t new_size = stream->pos + total_bytes;
+        char* new_buf = (char*)kmalloc(new_size);
+        if (!new_buf) {
+            stream->error = 1;
+            return 0;
+        }
+        memset(new_buf, 0, new_size);
+        if (mf->data && mf->size > 0) {
+            memcpy(new_buf, mf->data, mf->size);
+        }
+        memcpy(new_buf + stream->pos, ptr, total_bytes);
+
+        int res = migfs_write(mf->name, new_buf, new_size);
+        kfree(new_buf);
+        if (res != 0) {
             stream->error = 1;
             return 0;
         }
         mf = migfs_open(mf->name);
         stream->mig_file = mf;
+        stream->pos += total_bytes;
+        return count;
     }
 
     if (mf && mf->data) {

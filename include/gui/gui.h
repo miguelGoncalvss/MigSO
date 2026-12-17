@@ -3,10 +3,11 @@
 
 #include <libc/stdint.h>
 #include <libc/string.h>
+#include <gui/gfx.h>
 
-#define GUI_WIDTH       640
-#define GUI_HEIGHT      480
-#define GUI_SCREEN_SIZE (GUI_WIDTH * GUI_HEIGHT * sizeof(uint32_t))
+#define GUI_WIDTH       ((int)gfx_get_width())
+#define GUI_HEIGHT      ((int)gfx_get_height())
+#define GUI_SCREEN_SIZE ((size_t)gfx_get_width() * (size_t)gfx_get_height() * sizeof(uint32_t))
 
 // Cores 32-bit True Color (0x00RRGGBB) no padrao Mac OS System 7 Platinum
 #define GUI_COLOR_BLACK         0x00000000

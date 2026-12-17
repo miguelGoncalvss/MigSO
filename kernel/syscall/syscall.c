@@ -30,13 +30,14 @@ int syscall_validate_user_buffer(const void* ptr, size_t size, int write_check) 
 
     if (end < start) return -1; // Overflow de ponteiro
 
-    // Verifica se todas as paginas cobertas pelo buffer estao mapeadas
+    // Verifica se todas as paginas cobertas pelo buffer pertencem ao espaco de usuario (Ring 3)
+    // e possuem permissao de escrita quando write_check != 0
     page_directory_t* pdir = cur->page_directory ? cur->page_directory : vmm_get_current_directory();
     uint32_t page_start = start & VMM_PAGE_FRAME_MASK;
     uint32_t page_end   = (end + PAGE_SIZE - 1) & VMM_PAGE_FRAME_MASK;
 
     for (uint32_t p = page_start; p < page_end; p += PAGE_SIZE) {
-        if (!vmm_is_mapped(pdir, p)) {
+        if (!vmm_check_user_access(pdir, p, write_check)) {
             return -1;
         }
     }
@@ -55,7 +56,7 @@ uint32_t syscall_handler_c(registers_t* regs) {
 
     switch (syscall_num) {
         case SYS_EXIT: {
-            task_exit((int)arg1);
+            task_prepare_exit((int)arg1);
             needs_reschedule = 1;
             break;
         }
@@ -67,13 +68,13 @@ uint32_t syscall_handler_c(registers_t* regs) {
         }
 
         case SYS_YIELD: {
-            task_yield();
+            task_prepare_yield();
             needs_reschedule = 1;
             break;
         }
 
         case SYS_SLEEP: {
-            task_sleep(arg1);
+            task_prepare_sleep(arg1);
             needs_reschedule = 1;
             break;
         }
@@ -155,7 +156,7 @@ uint32_t syscall_handler_c(registers_t* regs) {
     regs->eax = (uint32_t)ret_val;
 
     if (needs_reschedule && task_is_multitasking_active()) {
-        return scheduler_tick(regs);
+        return scheduler_yield(regs);
     }
 
     return (uint32_t)regs;

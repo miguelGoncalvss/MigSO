@@ -327,8 +327,9 @@ void editor_open_cli(const char* filename) {
         filename = "sem_titulo.txt";
     }
 
+    vga_set_mouse_visible(0);
     vga_clear();
-    keyboard_set_doom_mode(1);
+    keyboard_flush();
     editor_load_file(filename);
 
     int running = 1;
@@ -431,7 +432,7 @@ void editor_open_cli(const char* filename) {
         }
     }
 
-    keyboard_set_doom_mode(0);
+    keyboard_flush();
     if (lines) {
         kfree(lines);
         lines = NULL;

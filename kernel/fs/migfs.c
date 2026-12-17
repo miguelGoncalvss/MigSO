@@ -1,20 +1,29 @@
 #include <fs/migfs.h>
 #include <kernel/kheap.h>
+#include <kernel/sync.h>
 #include <libc/string.h>
 #include <libc/stdio.h>
 #include <drivers/ata.h>
+#include <drivers/disk.h>
 #include <drivers/rtc.h>
 
 static migfs_file_t file_table[MIGFS_MAX_FILES];
 static int migfs_is_disk_backed = 0;
+static uint32_t migfs_sb_flags = 0;
 
 int migfs_is_persisted(void) {
     return migfs_is_disk_backed;
 }
 
-// Sincroniza todos os arquivos da memoria RAM com o disco ATA (LBA 1025+)
-int migfs_sync_to_disk(void) {
-    if (!ata_is_available()) {
+int migfs_is_install_media(void) {
+    return ((migfs_sb_flags & MIGFS_SB_FLAG_INSTALL_MEDIA) != 0) &&
+           ((migfs_sb_flags & MIGFS_SB_FLAG_INSTALLED) == 0);
+}
+
+// Sincroniza todos os arquivos da RAM para qualquer disco destino (IDE ou SATA AHCI) em lotes multi-setor!
+int migfs_sync_to_disk_device(int disk_id, uint32_t sb_flags) {
+    const disk_device_t* target = disk_get(disk_id);
+    if (!target) {
         return -1;
     }
 
@@ -41,15 +50,20 @@ int migfs_sync_to_disk(void) {
             sync_entries[i].start_sector = current_lba;
 
             if (sectors > 0 && file_table[i].data) {
-                for (uint32_t s = 0; s < sectors; s++) {
+                uint32_t full_sectors = file_table[i].size / 512;
+                if (full_sectors > 0) {
+                    if (disk_write(disk_id, current_lba, full_sectors, file_table[i].data) != 0) {
+                        return -2;
+                    }
+                }
+                uint32_t tail_bytes = file_table[i].size % 512;
+                if (tail_bytes > 0) {
                     char sec_buf[512];
                     memset(sec_buf, 0, 512);
-                    size_t bytes_to_copy = 512;
-                    if (s * 512 + bytes_to_copy > file_table[i].size) {
-                        bytes_to_copy = file_table[i].size - (s * 512);
+                    memcpy(sec_buf, file_table[i].data + (full_sectors * 512), tail_bytes);
+                    if (disk_write(disk_id, current_lba + full_sectors, 1, sec_buf) != 0) {
+                        return -2;
                     }
-                    memcpy(sec_buf, file_table[i].data + (s * 512), bytes_to_copy);
-                    ata_write_sectors(current_lba + s, 1, sec_buf);
                 }
             }
 
@@ -58,39 +72,54 @@ int migfs_sync_to_disk(void) {
         }
     }
 
-    if (ata_write_sectors(MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, sync_entries) != 0) {
+    if (disk_write(disk_id, MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, sync_entries) != 0) {
         return -2;
     }
 
-    // Grava o superbloco no setor LBA 1025
     migfs_superblock_t sb;
     memset(&sb, 0, sizeof(sb));
     sb.magic = MIGFS_MAGIC;
     sb.version = MIGFS_VERSION;
     sb.file_count = active_count;
     sb.next_free_lba = current_lba;
-    sb.total_sectors = 32000;
-    strncpy(sb.label, "migOS_PERSISTENT_HD", 31);
+    sb.total_sectors = target->total_sectors ? target->total_sectors : 32000;
+    sb.flags = sb_flags;
+    strncpy(sb.label, (sb_flags & MIGFS_SB_FLAG_INSTALLED) ? "migOS_INSTALLED_HD" : "migOS_PERSISTENT_HD", 31);
     sb.label[31] = '\0';
 
-    if (ata_write_sectors(MIGFS_SUPER_LBA, 1, &sb) != 0) {
+    if (disk_write(disk_id, MIGFS_SUPER_LBA, 1, &sb) != 0) {
         return -3;
     }
-    ata_flush();
+    disk_flush(disk_id);
 
-    migfs_is_disk_backed = 1;
+    if (disk_id == disk_get_boot_id()) {
+        migfs_sb_flags = sb_flags;
+        migfs_is_disk_backed = 1;
+    }
     return 0;
 }
 
-// Carrega os arquivos persistidos do disco ATA para a memoria
+// Sincroniza todos os arquivos da memoria RAM com o disco de boot atual
+int migfs_sync_to_disk(void) {
+    int boot_id = disk_get_boot_id();
+    if (boot_id >= 0) {
+        return migfs_sync_to_disk_device(boot_id, migfs_sb_flags);
+    }
+    return -1;
+}
+
+// Carrega os arquivos persistidos do disco de boot para a memoria
 int migfs_load_from_disk(void) {
-    if (!ata_is_available()) {
+    int boot_id = disk_get_boot_id();
+    if (boot_id < 0 && !ata_is_available()) {
         return -1;
     }
 
     migfs_superblock_t sb;
     memset(&sb, 0, sizeof(sb));
-    if (ata_read_sectors(MIGFS_SUPER_LBA, 1, &sb) != 0) {
+    int r_sb = (boot_id >= 0) ? disk_read(boot_id, MIGFS_SUPER_LBA, 1, &sb)
+                              : ata_read_sectors(MIGFS_SUPER_LBA, 1, &sb);
+    if (r_sb != 0) {
         return -2;
     }
 
@@ -98,9 +127,13 @@ int migfs_load_from_disk(void) {
         return -3; // Superbloco invalido ou disco virgem
     }
 
+    migfs_sb_flags = sb.flags;
+
     static migfs_disk_entry_t load_entries[MIGFS_MAX_FILES];
     memset(load_entries, 0, sizeof(load_entries));
-    if (ata_read_sectors(MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, load_entries) != 0) {
+    int r_tbl = (boot_id >= 0) ? disk_read(boot_id, MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, load_entries)
+                               : ata_read_sectors(MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, load_entries);
+    if (r_tbl != 0) {
         return -4;
     }
 
@@ -116,29 +149,29 @@ int migfs_load_from_disk(void) {
 
     for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
         if (load_entries[i].in_use && load_entries[i].name[0] != '\0') {
+            uint32_t sectors = load_entries[i].sector_count;
+            uint32_t alloc_sz = load_entries[i].size + 1;
+            if (sectors * 512 + 1 > alloc_sz) alloc_sz = sectors * 512 + 1;
+
+            char* file_buf = (char*)kmalloc(alloc_sz);
+            if (!file_buf) {
+                continue;
+            }
+
             strncpy(file_table[i].name, load_entries[i].name, MIGFS_MAX_FILENAME - 1);
             file_table[i].name[MIGFS_MAX_FILENAME - 1] = '\0';
             file_table[i].size = load_entries[i].size;
             file_table[i].flags = load_entries[i].flags;
             file_table[i].created_time = load_entries[i].created_time ? load_entries[i].created_time : now;
             file_table[i].modified_time = load_entries[i].modified_time ? load_entries[i].modified_time : now;
+            file_table[i].data = file_buf;
             file_table[i].in_use = 1;
 
-            file_table[i].data = (char*)kmalloc(load_entries[i].size + 1);
-            if (!file_table[i].data) {
-                continue;
-            }
-
-            if (load_entries[i].size > 0 && load_entries[i].sector_count > 0) {
-                for (uint32_t s = 0; s < load_entries[i].sector_count; s++) {
-                    char sec_buf[512];
-                    if (ata_read_sectors(load_entries[i].start_sector + s, 1, sec_buf) == 0) {
-                        size_t bytes_to_copy = 512;
-                        if (s * 512 + bytes_to_copy > load_entries[i].size) {
-                            bytes_to_copy = load_entries[i].size - (s * 512);
-                        }
-                        memcpy(file_table[i].data + (s * 512), sec_buf, bytes_to_copy);
-                    }
+            if (load_entries[i].size > 0 && sectors > 0) {
+                if (boot_id >= 0) {
+                    disk_read(boot_id, load_entries[i].start_sector, sectors, file_table[i].data);
+                } else {
+                    ata_read_sectors(load_entries[i].start_sector, sectors, file_table[i].data);
                 }
             }
             file_table[i].data[load_entries[i].size] = '\0';
@@ -497,50 +530,6 @@ int migfs_add_buffer(const char* name, char* data, size_t size, uint32_t flags) 
         }
     }
     return -4;
-}
-
-#define DOOM_WAD_LBA_START   5000
-#define DOOM_WAD_SIZE        4196020
-#define DOOM_WAD_SECTORS     8196
-
-int load_doom_wad_from_disk(void) {
-    if (migfs_exists("doom1.wad")) {
-        return 0; // Ja carregado
-    }
-
-    if (!ata_is_available()) {
-        return -1;
-    }
-
-    char* wad_data = (char*)kmalloc(DOOM_WAD_SECTORS * 512);
-    if (!wad_data) {
-        return -2;
-    }
-
-    uint32_t sectors_read = 0;
-    uint32_t chunk = 256;
-
-    while (sectors_read < DOOM_WAD_SECTORS) {
-        uint32_t to_read = DOOM_WAD_SECTORS - sectors_read;
-        if (to_read > chunk) to_read = chunk;
-
-        int ret = ata_read_sectors(DOOM_WAD_LBA_START + sectors_read, to_read, wad_data + (sectors_read * 512));
-        if (ret != 0) {
-            kfree(wad_data);
-            return -3;
-        }
-
-        sectors_read += to_read;
-    }
-
-    if (memcmp(wad_data, "IWAD", 4) != 0 && memcmp(wad_data, "PWAD", 4) != 0) {
-        kfree(wad_data);
-        return -4;
-    }
-
-    migfs_add_buffer("doom1.wad", wad_data, DOOM_WAD_SIZE, MIGFS_FILE_READONLY);
-    migfs_add_buffer("DOOM1.WAD", wad_data, DOOM_WAD_SIZE, MIGFS_FILE_READONLY);
-    return 0;
 }
 
 migfs_file_t* migfs_open(const char* name) {

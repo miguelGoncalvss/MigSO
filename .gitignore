@@ -14,3 +14,16 @@ bin/
 *.swp
 *~
 Thumbs.db
+docs/tectonic.exe
+
+# Images and screenshots (kept local to avoid bloating the repository)
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.gif
+*.webp
+*.ppm
+*.tiff
+*.ico
+

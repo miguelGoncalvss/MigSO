@@ -113,6 +113,22 @@ char* itoa(int value, char* str, int base) {
     char tmp_char;
     int tmp_value;
 
+    if (base != 10) {
+        unsigned int uval = (unsigned int)value;
+        char* ptr1 = ptr;
+        do {
+            *ptr++ = "0123456789abcdef"[uval % (unsigned int)base];
+            uval /= (unsigned int)base;
+        } while (uval);
+        *ptr-- = '\0';
+        while (ptr1 < ptr) {
+            tmp_char = *ptr;
+            *ptr-- = *ptr1;
+            *ptr1++ = tmp_char;
+        }
+        return orig_str;
+    }
+
     if (value < 0 && base == 10) {
         *ptr++ = '-';
         // Handle INT_MIN safely
