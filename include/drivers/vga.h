@@ -1,9 +1,11 @@
 #ifndef DRIVERS_VGA_H
 #define DRIVERS_VGA_H
 
-#define VGA_WIDTH 80
-#define VGA_HEIGHT 30
-#define VGA_MEMORY ((volatile unsigned short*)0xB8000)
+#define VGA_MAX_WIDTH  320
+#define VGA_MAX_HEIGHT 120
+#define VGA_WIDTH      (vga_get_width())
+#define VGA_HEIGHT     (vga_get_height())
+#define VGA_MEMORY     ((volatile unsigned short*)0xB8000)
 
 enum vga_color {
     VGA_COLOR_BLACK = 0,
@@ -26,6 +28,12 @@ enum vga_color {
 };
 
 void vga_init(void);
+void vga_resize(void);
+void vga_set_font_scale(int scale);
+int  vga_get_font_scale(void);
+void vga_pixel_to_cell(int px, int py, int* out_col, int* out_row);
+int  vga_get_width(void);
+int  vga_get_height(void);
 void vga_clear(void);
 void vga_set_color(unsigned char fg, unsigned char bg);
 void vga_set_cursor(int row, int col);
@@ -37,6 +45,14 @@ void vga_scroll(void);
 void vga_scroll_history_up(int lines);
 void vga_scroll_history_down(int lines);
 void vga_scroll_history_reset(void);
+void vga_scroll_to_view_row(int view_row);
 int  vga_get_scroll_offset(void);
+int  vga_get_max_view_row(void);
+
+// Suporte a Cursor de Mouse / TouchPad no Terminal Grafico (resolucao dinamica)
+void vga_set_mouse_visible(int visible);
+int  vga_is_mouse_visible(void);
+void vga_update_mouse_cursor(int pixel_x, int pixel_y);
+char vga_get_char_at(int col, int row);
 
 #endif // DRIVERS_VGA_H

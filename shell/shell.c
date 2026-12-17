@@ -1,6 +1,8 @@
-#include <shell/shell.h>
+#include "shell_internal.h"
 #include <drivers/vga.h>
+#include <drivers/fb.h>
 #include <drivers/keyboard.h>
+#include <drivers/mouse.h>
 #include <drivers/ata.h>
 #include <drivers/rtc.h>
 #include <drivers/sound.h>
@@ -13,6 +15,7 @@
 #include <kernel/vmm.h>
 #include <kernel/task.h>
 #include <kernel/syscall.h>
+#include <kernel/sysconfig.h>
 #include <libc/syscall.h>
 #include <fs/migfs.h>
 #include <gui/gui.h>
@@ -57,301 +60,37 @@ static void demo_gpf_isolation_process(void) {
 
 volatile int matrix_running = 0;
 
-static char history[HISTORY_MAX][BUFFER_SIZE];
-static int history_count = 0;
-static int history_index = 0;
-
 static char shell_cwd[MIGFS_MAX_FILENAME] = "/";
 
-static char pending_cmd[BUFFER_SIZE];
-static volatile int has_pending_cmd = 0;
+const char* shell_get_cwd(void) { return shell_cwd; }
 
-void shell_post_command(const char* command) {
-    strncpy(pending_cmd, command, BUFFER_SIZE - 1);
-    pending_cmd[BUFFER_SIZE - 1] = '\0';
-    has_pending_cmd = 1;
+void shell_set_cwd(const char* path) {
+    if (!path) return;
+    strncpy(shell_cwd, path, MIGFS_MAX_FILENAME - 1);
+    shell_cwd[MIGFS_MAX_FILENAME - 1] = '\0';
 }
 
-int shell_has_pending_command(void) {
-    return has_pending_cmd;
+void shell_resolve_path(const char* rel_or_abs, char* out, size_t out_size) {
+    migfs_path_combine(shell_cwd, rel_or_abs, out, out_size);
+}
+
+static void resolve_shell_path(const char* rel_or_abs, char* out, size_t out_size) {
+    shell_resolve_path(rel_or_abs, out, out_size);
 }
 
 void shell_print_prompt(void) {
+    const sysconfig_t* cfg = sysconfig_get();
     vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
-    vga_puts("migOS:");
+    vga_puts(cfg->hostname[0] ? cfg->hostname : "migOS");
+    vga_putc(':');
     vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
     vga_puts(shell_cwd);
     vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
     vga_puts("> ");
+    int pr, pc;
+    vga_get_cursor(&pr, &pc);
+    shell_set_prompt_origin(pr, pc);
 }
-
-static void resolve_shell_path(const char* rel_or_abs, char* out, size_t out_size) {
-    migfs_path_combine(shell_cwd, rel_or_abs, out, out_size);
-}
-
-void shell_update(void) {
-    if (has_pending_cmd) {
-        char cmd[BUFFER_SIZE];
-        strncpy(cmd, pending_cmd, BUFFER_SIZE - 1);
-        cmd[BUFFER_SIZE - 1] = '\0';
-        has_pending_cmd = 0;
-        shell_execute(cmd);
-    }
-}
-
-void shell_history_add(const char* command) {
-    if (command[0] == '\0') return;
-
-    if (history_count > 0 && strcmp(history[history_count - 1], command) == 0) {
-        history_index = history_count;
-        return;
-    }
-
-    if (history_count < HISTORY_MAX) {
-        strncpy(history[history_count], command, BUFFER_SIZE - 1);
-        history[history_count][BUFFER_SIZE - 1] = '\0';
-        history_count++;
-    } else {
-        for (int i = 0; i < HISTORY_MAX - 1; i++) {
-            strncpy(history[i], history[i + 1], BUFFER_SIZE);
-        }
-        strncpy(history[HISTORY_MAX - 1], command, BUFFER_SIZE - 1);
-        history[HISTORY_MAX - 1][BUFFER_SIZE - 1] = '\0';
-    }
-    history_index = history_count;
-}
-
-const char* shell_history_up(void) {
-    if (history_count == 0) return 0;
-    if (history_index > 0) {
-        history_index--;
-    }
-    return history[history_index];
-}
-
-const char* shell_history_down(void) {
-    if (history_count == 0) return 0;
-    if (history_index < history_count - 1) {
-        history_index++;
-        return history[history_index];
-    } else {
-        history_index = history_count;
-        return "";
-    }
-}
-
-void shell_history_list(void) {
-    if (history_count == 0) {
-        vga_set_color(VGA_COLOR_LIGHT_BROWN, VGA_COLOR_BLACK);
-        vga_puts("Nenhum comando no historico recente.\n");
-        return;
-    }
-
-    char buf[16];
-    vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
-    vga_puts("Historico de Comandos do Shell (use '!<num>' para executar):\n");
-    vga_puts("------------------------------------------------------------\n");
-    for (int i = 0; i < history_count; i++) {
-        vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-        vga_puts("  [");
-        itoa(i + 1, buf, 10);
-        vga_puts(buf);
-        vga_puts("] ");
-        vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
-        vga_puts(history[i]);
-        vga_putc('\n');
-    }
-}
-
-void shell_autocomplete(char* buffer, int* cursor_pos, int* buffer_len) {
-    if (!buffer || !cursor_pos || !buffer_len) return;
-
-    int cur = *cursor_pos;
-    int token_start = cur;
-    while (token_start > 0 && buffer[token_start - 1] != ' ') {
-        token_start--;
-    }
-    int token_len = cur - token_start;
-
-    int is_first_word = 1;
-    for (int i = 0; i < token_start; i++) {
-        if (buffer[i] != ' ') {
-            is_first_word = 0;
-            break;
-        }
-    }
-
-    char prefix[MIGFS_MAX_FILENAME];
-    if (token_len >= MIGFS_MAX_FILENAME) token_len = MIGFS_MAX_FILENAME - 1;
-    for (int i = 0; i < token_len; i++) {
-        prefix[i] = buffer[token_start + i];
-    }
-    prefix[token_len] = '\0';
-
-    #define MAX_AUTO_MATCHES 32
-    char matches[MAX_AUTO_MATCHES][MIGFS_MAX_FILENAME];
-    int is_dir_match[MAX_AUTO_MATCHES];
-    int match_count = 0;
-
-    if (is_first_word) {
-        static const char* known_cmds[] = {
-            "help", "ls", "dir", "cd", "pwd", "mkdir", "md", "rmdir", "rd",
-            "mv", "cp", "touch", "cat", "type", "write", "echo", "rm", "del",
-            "edit", "nano", "vi", "vim", "run", "exec", "batch",
-            "gameboy", "gb", "pokemon", "gbinfo", "calc", "eval", "sync",
-            "meminfo", "memtest", "free", "df", "uptime", "date", "time",
-            "whoami", "hostname", "history", "matrix", "snake", "gui", "desktop",
-            "desenho", "paint", "version", "about", "panic", "reboot", "clear", "cls"
-        };
-        int num_known = sizeof(known_cmds) / sizeof(known_cmds[0]);
-
-        for (int i = 0; i < num_known && match_count < MAX_AUTO_MATCHES; i++) {
-            if (strncmp(known_cmds[i], prefix, token_len) == 0) {
-                strncpy(matches[match_count], known_cmds[i], MIGFS_MAX_FILENAME - 1);
-                matches[match_count][MIGFS_MAX_FILENAME - 1] = '\0';
-                is_dir_match[match_count] = 0;
-                match_count++;
-            }
-        }
-
-        migfs_dir_item_t cwd_items[32];
-        size_t cwd_count = 0;
-        migfs_get_dir_items(shell_cwd, cwd_items, 32, &cwd_count);
-        for (size_t i = 0; i < cwd_count && match_count < MAX_AUTO_MATCHES; i++) {
-            if (strncmp(cwd_items[i].name, prefix, token_len) == 0) {
-                strncpy(matches[match_count], cwd_items[i].name, MIGFS_MAX_FILENAME - 1);
-                matches[match_count][MIGFS_MAX_FILENAME - 1] = '\0';
-                is_dir_match[match_count] = cwd_items[i].is_dir;
-                match_count++;
-            }
-        }
-    } else {
-        char dir_to_search[MIGFS_MAX_FILENAME];
-        char file_prefix[MIGFS_MAX_FILENAME];
-        const char* last_slash = strrchr(prefix, '/');
-
-        if (last_slash) {
-            size_t dlen = last_slash - prefix + 1;
-            char rel_dir[MIGFS_MAX_FILENAME];
-            strncpy(rel_dir, prefix, dlen);
-            rel_dir[dlen] = '\0';
-            resolve_shell_path(rel_dir, dir_to_search, sizeof(dir_to_search));
-            strncpy(file_prefix, last_slash + 1, sizeof(file_prefix) - 1);
-            file_prefix[sizeof(file_prefix) - 1] = '\0';
-        } else {
-            strncpy(dir_to_search, shell_cwd, sizeof(dir_to_search) - 1);
-            dir_to_search[sizeof(dir_to_search) - 1] = '\0';
-            strncpy(file_prefix, prefix, sizeof(file_prefix) - 1);
-            file_prefix[sizeof(file_prefix) - 1] = '\0';
-        }
-
-        migfs_dir_item_t items[32];
-        size_t num_items = 0;
-        migfs_get_dir_items(dir_to_search, items, 32, &num_items);
-
-        size_t flen = strlen(file_prefix);
-        for (size_t i = 0; i < num_items && match_count < MAX_AUTO_MATCHES; i++) {
-            if (strncmp(items[i].name, file_prefix, flen) == 0) {
-                if (last_slash) {
-                    size_t dlen = last_slash - prefix + 1;
-                    strncpy(matches[match_count], prefix, dlen);
-                    matches[match_count][dlen] = '\0';
-                    strncat(matches[match_count], items[i].name, MIGFS_MAX_FILENAME - dlen - 1);
-                } else {
-                    strncpy(matches[match_count], items[i].name, MIGFS_MAX_FILENAME - 1);
-                    matches[match_count][MIGFS_MAX_FILENAME - 1] = '\0';
-                }
-                is_dir_match[match_count] = items[i].is_dir;
-                match_count++;
-            }
-        }
-    }
-
-    if (match_count == 0) {
-        return;
-    }
-
-    if (match_count == 1) {
-        char full_match[MIGFS_MAX_FILENAME + 2];
-        strncpy(full_match, matches[0], MIGFS_MAX_FILENAME);
-        if (is_dir_match[0]) {
-            strcat(full_match, "/");
-        } else {
-            strcat(full_match, " ");
-        }
-
-        int match_len = (int)strlen(full_match);
-        int tail_len = *buffer_len - *cursor_pos;
-        if (token_start + match_len + tail_len < BUFFER_SIZE - 1) {
-            for (int i = tail_len; i >= 0; i--) {
-                buffer[token_start + match_len + i] = buffer[*cursor_pos + i];
-            }
-            for (int i = 0; i < match_len; i++) {
-                buffer[token_start + i] = full_match[i];
-            }
-            *buffer_len = token_start + match_len + tail_len;
-            *cursor_pos = token_start + match_len;
-            buffer[*buffer_len] = '\0';
-
-            vga_putc('\r');
-            shell_print_prompt();
-            vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
-            vga_puts(buffer);
-        }
-    } else {
-        char common[MIGFS_MAX_FILENAME];
-        strncpy(common, matches[0], MIGFS_MAX_FILENAME - 1);
-        common[MIGFS_MAX_FILENAME - 1] = '\0';
-        int common_len = (int)strlen(common);
-
-        for (int m = 1; m < match_count; m++) {
-            int j = 0;
-            while (j < common_len && matches[m][j] != '\0' && matches[m][j] == common[j]) {
-                j++;
-            }
-            common_len = j;
-            common[common_len] = '\0';
-        }
-
-        if (common_len > token_len) {
-            int tail_len = *buffer_len - *cursor_pos;
-            if (token_start + common_len + tail_len < BUFFER_SIZE - 1) {
-                for (int i = tail_len; i >= 0; i--) {
-                    buffer[token_start + common_len + i] = buffer[*cursor_pos + i];
-                }
-                for (int i = 0; i < common_len; i++) {
-                    buffer[token_start + i] = common[i];
-                }
-                *buffer_len = token_start + common_len + tail_len;
-                *cursor_pos = token_start + common_len;
-                buffer[*buffer_len] = '\0';
-            }
-        }
-
-        vga_putc('\n');
-        for (int m = 0; m < match_count; m++) {
-            if (is_dir_match[m]) {
-                vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
-                vga_puts(matches[m]);
-                vga_putc('/');
-            } else if (strstr(matches[m], ".gb") || strstr(matches[m], ".wad")) {
-                vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
-                vga_puts(matches[m]);
-            } else {
-                vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
-                vga_puts(matches[m]);
-            }
-            vga_puts("  ");
-        }
-        vga_putc('\n');
-
-        shell_print_prompt();
-        vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
-        vga_puts(buffer);
-    }
-}
-
-
 
 static int check_key_pressed(void) {
     if (keyboard_has_key()) {
@@ -373,14 +112,17 @@ static int sleep_with_exit_check(unsigned int ms) {
 }
 
 static void matrix_effect(void) {
+    vga_set_mouse_visible(0);
     matrix_running = 1;
     keyboard_clear_key();
 
     vga_clear();
 
-    int drops[VGA_WIDTH];
-    for (int x = 0; x < VGA_WIDTH; x++) {
-        drops[x] = -(int)(rand() % VGA_HEIGHT);
+    int drops[VGA_MAX_WIDTH];
+    int cols = VGA_WIDTH;
+    int rows = VGA_HEIGHT;
+    for (int x = 0; x < cols; x++) {
+        drops[x] = -(int)(rand() % rows);
     }
 
     // Aguarda 100ms inicial para ignorar o Enter de invocacao do comando
@@ -1355,13 +1097,6 @@ static void cmd_mute(const char* args) {
     }
 }
 
-void shell_init(void) {
-    has_pending_cmd = 0;
-    pending_cmd[0] = '\0';
-    strcpy(shell_cwd, "/");
-    shell_print_prompt();
-}
-
 void shell_execute(const char* command) {
     if (!command) return;
     while (*command == ' ' || *command == '\t') command++;
@@ -1383,8 +1118,8 @@ void shell_execute(const char* command) {
     // Reexecucao de comando do historico por indice: !1, !2, etc.
     if (clean_cmd[0] == '!' && clean_cmd[1] >= '0' && clean_cmd[1] <= '9') {
         int idx = atoi(clean_cmd + 1);
-        if (idx >= 1 && idx <= history_count) {
-            const char* prev = history[idx - 1];
+        if (idx >= 1 && idx <= shell_history_get_count()) {
+            const char* prev = shell_history_get_entry(idx - 1);
             vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
             vga_puts("-> ");
             vga_puts(prev);
@@ -1402,6 +1137,64 @@ void shell_execute(const char* command) {
     shell_history_add(clean_cmd);
 
     const char* cmd = clean_cmd;
+
+    // Tabela de despacho para comandos de Hardware, CPU, GPU, Memoria & Monitor
+    typedef struct {
+        const char* name;
+        void (*handler)(const char* args);
+    } shell_cmd_entry_t;
+
+    static const shell_cmd_entry_t hw_cmd_table[] = {
+        { "hwinfo",   cmd_hwinfo  },
+        { "cpuinfo",  cmd_cpuinfo },
+        { "gpuinfo",  cmd_gpuinfo },
+        { "display",  cmd_display },
+        { "res",      cmd_display },
+        { "lspci",    cmd_lspci   },
+        { "e820",     cmd_e820    },
+        { "ahci",     cmd_ahci    },
+        { "lsblk",    cmd_lsblk   },
+        { "disks",    cmd_lsblk   },
+        { "setup",    cmd_setup   },
+        { "install",  cmd_setup   },
+        { "top",      cmd_top     },
+        { "nice",     cmd_nice    },
+        { "power",    cmd_power   },
+        { "mouse",    cmd_mouse   },
+        { "touchpad", cmd_mouse   },
+        { "ifconfig", cmd_ifconfig },
+        { "ip",       cmd_ifconfig },
+        { "netinfo",  cmd_ifconfig },
+        { "net",      cmd_net      },
+        { "dhcp",     cmd_dhcp     },
+        { "ping",     cmd_ping     },
+        { "nslookup", cmd_nslookup },
+        { "dns",      cmd_nslookup },
+        { "arp",      cmd_arp      },
+        { "fw",       cmd_fw       },
+        { "firewall", cmd_fw       },
+        { "privacy",  cmd_privacy  },
+        { "shield",   cmd_privacy  },
+        { "shark",    cmd_shark    },
+        { "migshark", cmd_shark    },
+        { "tcpdump",  cmd_shark    },
+        { "netlog",   cmd_shark    },
+    };
+
+    for (size_t i = 0; i < sizeof(hw_cmd_table) / sizeof(hw_cmd_table[0]); i++) {
+        size_t nlen = strlen(hw_cmd_table[i].name);
+        if (strncmp(cmd, hw_cmd_table[i].name, nlen) == 0 && (cmd[nlen] == ' ' || cmd[nlen] == '\0')) {
+            hw_cmd_table[i].handler(cmd + nlen);
+            mouse_set_bounds(0, 0, (int)fb_get_width() - 1, (int)fb_get_height() - 1);
+            shell_print_prompt();
+            if (shell_is_mouse_cursor_enabled()) {
+                mouse_state_t st = mouse_get_state_val();
+                vga_set_mouse_visible(1);
+                vga_update_mouse_cursor(st.x, st.y);
+            }
+            return;
+        }
+    }
 
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
         vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
@@ -1463,11 +1256,22 @@ void shell_execute(const char* command) {
         vga_puts("  df                  - Uso de disco do RAMDisk MIGFS e ATA\n");
         vga_puts("  uptime / date / time- Tempo de execucao do kernel e timer PIT\n");
         vga_puts("  rtc / clock / cmos  - Diagnostico do hardware CMOS/RTC e bateria\n");
+        vga_puts("  hwinfo / cpuinfo    - Resumo de hardware, CPUID, MHz, SSE2 e Temp C\n");
+        vga_puts("  gpuinfo / lspci     - GPU (PAT WC/VRAM) e dispositivos PCI/PCIe\n");
+        vga_puts("  display / res       - Adaptador de monitor (EDID, 1920x1080, scale 1|2)\n");
+        vga_puts("  ifconfig / net      - Placa de rede PCI (e1000), IP, MAC, DHCP e status\n");
+        vga_puts("  ping / nslookup     - Ping ICMP real, tabela ARP (arp) e consulta DNS\n");
+        vga_puts("  fw / privacy        - Firewall migFW (regras/DROP) e migShield (MAC/Stealth)\n");
+        vga_puts("  shark / tcpdump     - Analisador de pacotes estilo Wireshark (camadas + hex)\n");
+        vga_puts("  e820 / ahci / power - Mapa RAM E820, SATA AHCI e perfil energia CPU\n");
+        vga_puts("  lsblk / setup       - Lista discos IDE/SATA e abre Instalador migOS\n");
+        vga_puts("  top / nice <pid><p> - Monitor ao vivo de CPU/RAM/GPU e prioridade\n");
+        vga_puts("  mouse / touchpad    - Status/config do Mouse e TouchPad de notebook\n");
         vga_puts("  clear / cls         - Limpa a tela do terminal\n");
         vga_puts("  reboot              - Reinicia a maquina com seguranca\n");
         vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
         vga_puts("  Atalhos: [TAB] Auto-completar | [Ctrl+C] Cancela | [Ctrl+L] Limpa\n");
-        vga_puts("           [Setas] Navegacao/Historico | [Ctrl+U/K/W] Edicao de linha\n");
+        vga_puts("           [Setas] Navegacao/Historico | [Mouse/TouchPad] Scroll e Colar\n");
         vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
         vga_puts("=================================================================\n");
     } else if (strcmp(cmd, "clear") == 0 || strcmp(cmd, "cls") == 0) {
@@ -1589,10 +1393,12 @@ void shell_execute(const char* command) {
         shell_history_list();
     } else if (strcmp(cmd, "whoami") == 0) {
         vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
-        vga_puts("miguel (root / kernel space)\n");
+        vga_puts(sysconfig_get()->username);
+        vga_puts(" (root / kernel space)\n");
     } else if (strcmp(cmd, "hostname") == 0) {
         vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
-        vga_puts("migOS\n");
+        vga_puts(sysconfig_get()->hostname);
+        vga_putc('\n');
     } else if (strcmp(cmd, "free") == 0) {
         cmd_free();
     } else if (strcmp(cmd, "df") == 0) {
@@ -1631,26 +1437,26 @@ void shell_execute(const char* command) {
         snake_game_main();
     } else if (strcmp(cmd, "gui") == 0 || strcmp(cmd, "desktop") == 0) {
         vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
-        vga_puts("Iniciando migOS Classic Desktop (Mac OS System 7 640x480)...\n");
-        sleep(200);
+        vga_puts("Iniciando migOS Classic Desktop (System 7 Fullscreen + Dirty Rects)...\n");
+        sleep(150);
         gui_launch_desktop();
         vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
         vga_puts("Retornado ao terminal de comandos migOS.\n\n");
     } else if (strcmp(cmd, "desenho") == 0 || strcmp(cmd, "paint") == 0) {
         vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
-        vga_puts("Iniciando Desenho (Mac OS System 7 Paint 640x480)...\n");
-        sleep(200);
+        vga_puts("Iniciando Desenho (System 7 Paint Fullscreen)...\n");
+        sleep(150);
         gui_launch_desenho();
         vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
         vga_puts("Retornado ao terminal de comandos migOS.\n\n");
     } else if (strcmp(cmd, "version") == 0) {
         vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
-        vga_puts("migOS Kernel v0.5 (32-bit Protected Mode com File Manager & Game Boy Engine)\n");
+        vga_puts("migOS Kernel v0.6 (32-bit x86 | VBE/PAT WC/SSE2 | E820/PCI/AHCI | TouchPad)\n");
     } else if (strcmp(cmd, "about") == 0) {
         vga_set_color(VGA_COLOR_LIGHT_MAGENTA, VGA_COLOR_BLACK);
         vga_puts("migOS - Sistema Operacional Desenvolvido por Miguel\n");
         vga_puts("Arquitetura: x86 (IA-32) Bare-Metal com MIGFS Persistente\n");
-    } else if (strcmp(cmd, "ps") == 0 || strcmp(cmd, "tasks") == 0 || strcmp(cmd, "top") == 0) {
+    } else if (strcmp(cmd, "ps") == 0 || strcmp(cmd, "tasks") == 0) {
         task_list_print();
     } else if (strncmp(cmd, "kill", 4) == 0 && (cmd[4] == ' ' || cmd[4] == '\0')) {
         const char* pstr = cmd + 4;
@@ -1759,7 +1565,14 @@ void shell_execute(const char* command) {
         }
     }
 
+    // Restaura configuracao de Mouse/TouchPad ao retornar de apps fullscreen (GUI, Snake, Editor, GB)
+    mouse_set_bounds(0, 0, (int)fb_get_width() - 1, (int)fb_get_height() - 1);
     shell_print_prompt();
+    if (shell_is_mouse_cursor_enabled()) {
+        mouse_state_t st = mouse_get_state_val();
+        vga_set_mouse_visible(1);
+        vga_update_mouse_cursor(st.x, st.y);
+    }
 }
 
 

@@ -9,11 +9,18 @@
 #define SCREEN_PITCH        (SCREEN_WIDTH * 4)
 #define SCREEN_SIZE_BYTES   (SCREEN_WIDTH * SCREEN_HEIGHT * 4)
 
-// Inicializa o adaptador grafico Bochs/QEMU BGA em 640x480 a 32-bit True Color
+// Inicializa o adaptador grafico Bochs/QEMU BGA (640x480 padrao ou resolucao customizada)
 int bga_init(void);
+int bga_init_mode(uint16_t width, uint16_t height, uint16_t bpp);
 
 // Informa se o adaptador BGA esta disponivel
 int bga_is_available(void);
+
+// Le o EDID exposto pela GPU QEMU/Bochs (PCI BAR2 MMIO) para detectar resolucao nativa do monitor
+int bga_read_edid(uint32_t* out_width, uint32_t* out_height);
+
+// Retorna o tamanho da VRAM (BAR0) em bytes
+uint32_t bga_get_vram_size(void);
 
 // Obtem o endereco linear do Framebuffer (LFB)
 uint32_t bga_get_lfb_address(void);

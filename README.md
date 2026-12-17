@@ -1,113 +1,168 @@
-# migOS — Sistema Operacional Educacional x86 (IA-32)
+# migOS (v0.6) — Sistema Operacional Educacional Bare-Metal x86 (IA-32)
 
-O **migOS** é um sistema operacional monolítico de 32 bits desenvolvido inteiramente do zero (*bare-metal*) para a arquitetura x86, utilizando C (padrão GNU99 *freestanding*) e Assembly NASM.
+O **migOS** é um sistema operacional monolítico de 32 bits desenvolvido inteiramente do zero (*bare-metal*) para a arquitetura x86, utilizando C (padrão GNU99 *freestanding*) e Assembly NASM — sem GRUB, sem Multiboot e sem bibliotecas do sistema hospedeiro.
 
-O projeto foi concebido na disciplina de **Sistemas Operacionais (2026)** com o propósito de investigar, na prática, todas as camadas que sustentam o funcionamento de um computador moderno. Em vez de recorrer a bibliotecas prontas do sistema hospedeiro ou a gerenciadores de inicialização de terceiros, cada etapa — desde os primeiros 512 bytes executados pela BIOS até o escalonador de processos e a interface gráfica — foi projetada e implementada manualmente sobre o hardware.
+Concebido na disciplina de **Sistemas Operacionais (2026)**, o projeto evoluiu para a versão **v0.6**, executando tanto no **QEMU** quanto diretamente em **computadores e notebooks reais pré-2015**, incorporando bootloader em dois estágios (E820 + VESA VBE/EDID Widescreen), aceleração de vídeo PAT Write-Combining + SSE2, armazenamento IDE/SATA AHCI, instalador gráfico estilo Windows (**migOS Setup**), gravador de pendrive USB, interface gráfica System 7 em **Full HD 1920x1080** e uma **pilha de rede bare-metal completa inspirada no Linux** (driver **Intel e1000 DMA**, Ethernet/ARP/IPv4/ICMP/UDP/DHCP/DNS, firewall **migFW**, privacidade **migShield** e analisador de pacotes **migShark** estilo Wireshark).
 
----
-
-## O Bootloader Próprio (MBR) e a Inicialização sem GRUB
-
-Um dos diferenciais técnicos mais importantes do **migOS** é não depender do GRUB ou do protocolo Multiboot. Todo o processo de partida da máquina foi construído manualmente no arquivo `boot/boot.asm`, respeitando o limite estrito de **512 bytes** do setor mestre de inicialização (MBR), encerrado pela assinatura `0xAA55`.
-
-Quando o processador inicia em **Modo Real de 16 bits** no endereço físico `0x7C00`, o bootloader executa uma sequência crítica de engenharia:
-
-1. **Superação do Limite de Segmentação de 16 bits via LBA em Chunks**:
-   À medida que o kernel evoluiu para incluir subsistemas gráficos, drivers e aplicações integradas, seu binário atingiu 512 KB (1.024 setores). Em Modo Real de 16 bits, uma leitura única via BIOS falharia ao cruzar fronteiras de segmento de 64 KB. Para solucionar esse problema dentro dos 512 bytes do MBR, foi implementado um carregador baseado na extensão LBA da BIOS (`INT 0x13, AH=0x41` e `AH=0x42`) operando com uma estrutura **DAP (*Disk Address Packet*) de 16 bytes**. O bootloader realiza 16 leituras sucessivas em blocos seguros de 64 setores (32 KB por iteração), avançando dinamicamente o ponteiro de setor LBA e deslocando o segmento de destino em `0x0800` a cada ciclo, posicionando todo o kernel a partir do endereço físico `0x10000` enquanto exibe o progresso na tela via `INT 0x10`.
-2. **Desbloqueio da Linha A20**:
-   Ativa o *Fast A20 Gate* através da porta de I/O `0x92`, permitindo que o processador acesse endereços acima do primeiro megabyte de memória RAM sem sofrer envelopamento de endereço (*wrap-around*).
-3. **Configuração da GDT Inicial e Transição para Modo Protegido (32 bits)**:
-   Após desativar as interrupções da BIOS (`cli`), o bootloader carrega uma *Global Descriptor Table* (GDT) plana no registrador `GDTR`, ativa o bit de proteção (`PE`) no registrador de controle `CR0` e executa um salto longo (`jmp 0x08:protected_mode_start`). Esse salto limpa o pipeline de instruções de 16 bits da CPU, configura os registradores de segmento de 32 bits, estabelece a pilha inicial e transfere a execução diretamente para o ponto de entrada do kernel em `0x10000`.
+> **Documentação Técnica e Artigo IEEE**:
+> - [**TUTORIAL.md — Guia Completo de Construção do Zero e Portabilidade entre Hardwares**](TUTORIAL.md)
+> - [**docs/artigo_tutorial_ieee.tex — Artigo Científico em LaTeX (Padrão IEEE Conference)**](docs/artigo_tutorial_ieee.tex) ([PDF compilado](docs/artigo_tutorial_ieee.pdf))
+> - [**docs/evolucao_v06_e_instalador.txt — Registro Completo de Evolução v0.6 e Instalador**](docs/evolucao_v06_e_instalador.txt)
+> - [**docs/Prints/README_PRINTS.txt — Catálogo das 30 Capturas de Tela em 1920x1080**](docs/Prints/README_PRINTS.txt)
 
 ---
 
-## Arquitetura do Kernel e Pilares de Sistemas Operacionais
+## Principais Subsistemas da Arquitetura (v0.6)
 
-Uma vez em Modo Protegido de 32 bits, o núcleo do sistema assume o controle do hardware e inicializa os subsistemas fundamentais estudados na literatura de Sistemas Operacionais:
+### 1. Bootloader Próprio em Dois Estágios (MBR + Stage 2 E820/VBE+EDID)
+- **Stage 1 (`boot/boot.asm` — 512 bytes, LBA 0)**: carrega o Stage 2 via extensão LBA da BIOS (`INT 13h AH=42h`).
+- **Stage 2 (`boot/stage2.asm` — 4 KB, LBAs 1..8)**:
+  - Ativa a linha **A20** e consulta o mapa real de memória física via **BIOS `INT 15h AX=E820h`** (até 4 GB).
+  - Carrega o kernel diretamente em **1 MB (`0x00100000`)** via *bounce buffer*, eliminando o teto de 640 KB da RAM baixa.
+  - Lê o **EDID nativo do monitor** via VBE DDC (`INT 10h AX=4F15h`) e seleciona automaticamente o melhor modo gráfico linear 32-bit (**1920x1080**, **2560x1440**, **1600x900**, **1366x768**, **1280x720** ou **1024x768**), com adaptador imediato via PCI BAR2 EDID + BGA no kernel (`fb.c`) e suporte a troca dinâmica em tempo real (`display` / `res`).
 
-### 1. Gerenciamento de Memória (PMM, Paginação x86 e KHeap)
-A memória RAM é administrada em três níveis complementares:
-- **Physical Memory Manager (PMM)**: Utiliza um mapa de bits (*bitmap*) para controlar quadros físicos (*frames*) de 4 KB, preservando a memória baixa e as regiões reservadas de hardware.
-- **Virtual Memory Manager (VMM) e Paginação de Dois Níveis**: Ativa a paginação por hardware no registrador `CR0` (`CR0.PG = 1`) e gerencia diretórios e tabelas de páginas via registrador `CR3`. Isso garante que cada processo de usuário enxergue seu próprio espaço de endereçamento virtual isolado, além de mapear o *Linear Framebuffer* de vídeo (`0xFD000000`) sem conflitos.
-- **Alocador Dinâmico do Kernel (KHeap)**: Implementa `kmalloc`, `kfree`, `kcalloc` e `krealloc` sobre uma lista duplamente encadeada de blocos com cabeçalhos validados por assinatura mágica (`0x1A2B3C4D`), divisão automática de blocos (*splitting*), fusão imediata de blocos livres adjacentes (*coalescing*) para evitar fragmentação externa e expansão sob demanda junto ao PMM.
+### 2. Memória, CPU, Multitarefa e Isolamento Ring 0 / Ring 3
+- **PMM + VMM (2 níveis) + KHeap Next-Fit**: gerenciamento real via E820, `vmm_ioremap()` com **PAT Write-Combining (WC)** para VRAM e *Uncacheable* para registradores MMIO PCI (`e1000`, `AHCI`).
+- **Telemetria de CPU**: CPUID completo, ativação de **SSE/SSE2 128-bit**, calibração RDTSC via PIT 100 Hz, temperatura digital Intel MSR e perfis de energia (`balanced`, `performance`, `powersave`).
+- **Multitarefa Preemptiva & Ring 3**: escalonador Round-Robin (PIT 100 Hz), syscalls (`int 0x80`) e isolamento de falhas (`#PF` / `#GP`) encerrando apenas processos infratores em modo usuário.
 
-### 2. Multitarefa Preemptiva e Escalonamento
-O sistema utiliza o temporizador programável **PIT 8254** configurado a **100 Hz** (uma interrupção `IRQ0` a cada 10 ms) para acionar o escalonador preemptivo (*Round-Robin*).
-Cada tarefa é representada por um *Process Control Block* (`task_t` / PCB) que preserva o contexto completo dos registradores, estado de execução (`RUNNING`, `READY`, `SLEEPING`, `BLOCKED`, `ZOMBIE`), pilhas de execução e seu próprio diretório de páginas (`CR3`). A troca de contexto ocorre de forma atômica em Assembly durante o retorno da interrupção de relógio.
+### 3. Armazenamento Unificado (IDE + SATA AHCI) e Instalador Gráfico (`migOS Setup`)
+- Drivers **ATA/IDE multi-drive** (`0xEC IDENTIFY`) e **SATA AHCI com DMA EXT** unificados sob `disk.c` + **MIGFS** persistente + `/system.cfg`.
+- Assistente gráfico fullscreen **migOS Setup** (`setup.c`) com 6 telas (Boas-vindas, Verificação de Hardware, Seleção de Disco com confirmação, Personalização, Gravação ao vivo com barra de progresso e Verificação MBR/MIGFS), além do gravador de pendrive USB no Windows (`create_usb.ps1`).
 
-### 3. Isolamento de Privilégio (Ring 0 vs. Ring 3) e Chamadas de Sistema
-A arquitetura utiliza seis descritores na GDT e um *Task State Segment* (TSS) para separar o núcleo privilegiado (**Ring 0**) das aplicações de usuário (**Ring 3**):
-- **Barreira de Syscalls (`int 0x80`)**: Programas em Ring 3 não têm acesso direto ao hardware; eles solicitam serviços ao kernel por meio da interrupção de software `0x80` (configurada com `DPL = 3`), passando por validação estrita de ponteiros e limites de memória.
-- **Isolamento de Falhas (*Fault Isolation*)**: Se um processo em Ring 3 tentar executar uma instrução privilegiada (como `cli` ou `inb`) ou acessar páginas exclusivas do kernel, o processador dispara uma exceção (`#GP` ou `#PF`). O tratador de interrupções do migOS identifica que a falha partiu do modo usuário, exibe o diagnóstico técnico e encerra **apenas o processo infrator** (*Segmentation Fault*), mantendo o sistema operacional e o terminal intactos.
+### 4. Subsistema de Rede, Firewall, Privacidade e Análise de Pacotes (Inspirado no Linux & Wireshark)
+Todo o subsistema de rede opera em *bare-metal* diretamente sobre o barramento PCI, conectando-se à rede real do computador hospedeiro via QEMU (*user-mode networking* `-netdev user -device e1000`) ou diretamente em placas Intel PRO/1000 reais:
 
-### 4. Sistema de Arquivos Hierárquico e Persistente (MIGFS)
-Em vez de operar apenas em memória volátil, o migOS implementa um driver de disco rígido **ATA/IDE (modo PIO)** que lê e grava setores LBA diretamente no disco virtual. Sobre esse driver opera o **MIGFS**, um sistema de arquivos próprio com suporte a árvore de diretórios (`mkdir`, `cd`, `pwd`, `mv`, `cp`, `rm`), persistência automática de dados entre reinicializações e registro de data e hora reais obtidos pelo driver **CMOS/RTC** da placa-mãe.
-
-### 5. Drivers de Dispositivos e Biblioteca C Própria
-Todo o suporte a periféricos foi escrito diretamente sobre portas de entrada/saída (`inb`/`outb`, `inw`/`outw`, `inl`/`outl`) e interrupções remapeadas no controlador **PIC 8259A**:
-- **Vídeo Bochs/QEMU BGA**: Varredura do barramento PCI para localização do *Linear Framebuffer* (`BAR0`) e renderização em **640x480 a 32 bits por pixel (True Color)** com *double buffering* em RAM para eliminar cintilação.
-- **Teclado e Mouse PS/2**: Tratamento assíncrono via `IRQ1` e `IRQ12`, com decodificação de *scancodes* (incluindo teclas estendidas) e pacotes de movimentação/clique de 3 bytes.
-- **Áudio via PC Speaker**: Síntese de ondas quadradas pelo Canal 2 do PIT 8254 e porta `0x61`, fornecendo efeitos sonoros de sistema e som de inicialização.
-- **Freestanding LibC**: Implementação própria de funções essenciais da linguagem C (`printf`, `snprintf`, `sscanf`, `memcpy`, `memset`, `strcmp`, `strtol`, `qsort`, manipulação de tempo UNIX, entre outras) sem dependência de bibliotecas externas.
-
----
-
-## Ambiente Gráfico, Aplicações e Emulação Bare-Metal
-
-Para demonstrar a capacidade dos subsistemas de memória, vídeo, entrada e disco trabalhando em conjunto sob carga real, o migOS oferece tanto um ambiente de linha de comando avançado quanto uma interface gráfica completa:
-
-- **Interface Gráfica Inspirada no Mac OS System 7 (640x480 @ 32-bit)**:
-  Acessível pelo comando `gui`, apresenta barra de menus superior fixa, relógio em tempo real conectado ao CMOS/RTC, ícones na área de trabalho e janelas móveis com estética clássica. Inclui o gerenciador de arquivos gráfico **migOS HD**, o editor de documentos **TextEdit**, a janela de diagnóstico **System Profile** e o software de pintura **Desenho** (inspirado no *MacPaint* de 1984, com algoritmo de linha de Bresenham, borracha, ajuste de espessura e paleta de 16 cores).
-- **Emulador de Game Boy Bare-Metal (Executando Pokémon Red)**:
-  O núcleo do emulador *Peanut-GB* foi portado e integrado diretamente ao ambiente *freestanding* do kernel, permitindo executar ROMs comerciais de Nintendo Game Boy (como **Pokémon Red**) a 60 quadros por segundo. O progresso salvo pelo jogador dentro do jogo é gravado em arquivos `.sav` no sistema de arquivos MIGFS sobre o disco ATA, preservando o estado entre diferentes sessões de uso da máquina virtual.
-- **Terminal Interativo de Alta Resolução e Ferramentas de Produtividade**:
-  O terminal opera em modo gráfico de 80x30 caracteres com histórico contínuo de 120 linhas, barra de rolagem lateral controlada pelo mouse ou teclado, preenchimento automático com `Tab`, editor de texto em tela cheia (`edit` / `nano`), interpretador de scripts em lote (`run <script.txt>`) e avaliador de expressões matemáticas com analisador sintático descendente recursivo (`calc`).
+- **Driver PCI Intel PRO/1000 (`e1000.c`)**:
+  - Varredura PCI (`Class 0x02`), identificação de placas (Intel PRO/1000 `82540EM`/I217-I219, Realtek RTL8139/RTL8168, Broadcom, Atheros, VirtIO), mapeamento MMIO `BAR0` sem cache, leitura do endereço **MAC real** da EEPROM/`RAL0`/`RAH0`, detecção de link físico (**1000 Mbps Full-Duplex**) e anéis **DMA** (32 descritores RX + 8 descritores TX).
+- **Pilha TCP/IP Lite (`net.c` — interface `eth0`)**:
+  - **Ethernet II** e **ARP (RFC 826)** com cache de 16 entradas, resolução ativa e resposta automática.
+  - **IPv4 (RFC 791)** com checksum RFC 1071 e **ICMP (RFC 792)** com comando `ping` real (RTT via PIT 100 Hz) e resposta automática a pings.
+  - **UDP (RFC 768)** + **Cliente DHCP 4-way (RFC 2131)** (`DISCOVER → OFFER → REQUEST → ACK`) obtendo automaticamente IPv4, Máscara, Gateway e DNS no boot.
+  - **Resolvedor DNS real (RFC 1035 — UDP/53)** para consultas como `nslookup google.com` e `ping google.com`.
+- **Firewall Bare-Metal (`migFW` — `net_sec.c`)**:
+  - Filtragem real nos hooks `RX`/`TX` antes de qualquer entrega ou transmissão de quadros.
+  - Modos **`OFF`**, **`BALANCED`** e **`STRICT`**, proteção **Anti-ARP Spoofing** (trava o par `Gateway IP ↔ MAC` contra falsificação na LAN), tabela de até 16 regras dinâmicas (`DROP`/`ALLOW` por direção, protocolo e IP), contadores `PASS`/`DROP`/`hits` e log circular de bloqueios.
+- **Privacidade & Mascaramento (`migShield` — `net_sec.c` + `e1000.c`)**:
+  - **MAC Address Spoofing real em hardware**: gera MAC unicast localmente administrado (`0x02`), reprograma diretamente `RAL0`/`RAH0` na placa `e1000` e renova o DHCP (guardando o MAC de fábrica para restauração).
+  - **Modo Stealth**: descarta silenciosamente pings de entrada (`ICMP Echo Request`) e randomiza `IP ID` contra *fingerprinting* passivo de SO.
+  - **Hostname Cloaking**: omite a *Option 12* no handshake DHCP para não expor o nome da máquina na rede local.
+  - **DNS Privado**: alternância rápida entre **Auto (DHCP)**, **Cloudflare (`1.1.1.1`)** e **Quad9 (`9.9.9.9`)**, além do **Modo Pânico** (`privacy panic`) que renova toda a identidade em 1 comando/clique.
+  - Persistência de `FW_MODE`, `PRIVACY_STEALTH`, `PRIVACY_CLOAK` e `DNS_PRESET` em `/system.cfg`.
+- **Analisador de Pacotes estilo Wireshark (`migShark` — `net_sec.c` + `app_net.c`)**:
+  - Pipeline de *dissectors* em camadas (`Frame → Ethernet II → ARP / IPv4 → ICMP / UDP / TCP → DHCP / DNS`), buffer circular de 64 quadros, filtros (`ALL`, `ARP`, `ICMP`, `DHCP`, `DNS`, `DROP`), pausar/limpar, árvore decodificada por camada e **Hex + ASCII Payload Inspector**, disponível tanto no Terminal (`shark` / `tcpdump`) quanto na GUI em 3 painéis coloridos.
 
 ---
 
-## Diagrama Geral da Arquitetura
+## Galeria Visual e Passo a Passo Documentado (1920x1080)
+
+### 1. Instalador Gráfico `migOS Setup` (`.\build.ps1 -InstallTest`)
+O fluxo completo de instalação disco-a-disco (mídia 16 MB → HD destino vazio de 32 MB) executa nativamente em **1920x1080 Fullscreen** com verificação de hardware, proteção por checkbox, barra de progresso ao vivo e boot independente pelo HD instalado:
+
+| Etapa 1 — Boas-vindas | Etapa 2 — Verificação de Hardware |
+| :---: | :---: |
+| ![Setup Boas-vindas](docs/Prints/01_setup_boas_vindas.png) | ![Setup Hardware](docs/Prints/02_setup_hardware.png) |
+
+| Etapa 3 — Seleção de Disco Destino | Etapa 5 — Instalação Real ao Vivo (22%) |
+| :---: | :---: |
+| ![Setup Disco Destino](docs/Prints/03_setup_disco_destino.png) | ![Setup Progresso](docs/Prints/05_setup_instalacao_progresso.png) |
+
+| Etapa 6 — Instalação Verificada | Boot Independente somente pelo HD 32 MB |
+| :---: | :---: |
+| ![Setup Concluído](docs/Prints/06_setup_concluido.png) | ![Boot HD Instalado](docs/Prints/07_boot_hd_instalado_shell.png) |
+
+### 2. Interface Gráfica System 7 Full HD (`1920x1080`), Cabeçalho Completo e Aplicações
+Todos os botões do cabeçalho superior (`migOS`, `File`, `Edit`, `View`, `Special`, `Help`, **`System Monitor`**, **`■ NET: ON`** e Relógio **CMOS RTC**) são interativos. O ambiente executa múltiplas janelas simultâneas com *Dirty Rects* + SSE2 + PAT WC, incluindo **migOS HD**, **TextEdit**, **Desenho**, **Pokemon Red (migBoy)** e o **Snake clássico em caracteres ASCII** adaptado à tela cheia com temporização real via PIT 100 Hz:
+
+| Cabeçalho com System Monitor ao Vivo | Menu Help e Guia Interativo |
+| :---: | :---: |
+| ![Header System Monitor](docs/Prints/18_gui_header_system_monitor.png) | ![Menu Help](docs/Prints/21_gui_menu_help_e_guia.png) |
+
+| Ecossistema Multi-Janelas (6 Apps + Pokémon Red) | Snake Clássico em Caracteres (Tela Cheia) |
+| :---: | :---: |
+| ![GUI Multi-Janelas](docs/Prints/17_gui_menu_special_multijanelas.png) | ![Snake Fullscreen](docs/Prints/22_snake_fullscreen_gameplay.png) |
+
+### 3. Rede Bare-Metal (`e1000` + DHCP + Ping), Firewall (`migFW`), Privacidade (`migShield`) e `migShark`
+Na inicialização, o kernel detecta a placa **Intel PRO/1000 MT (`82540EM`)**, conclui o handshake DHCP de 4 etapas (`IP 10.0.2.15`, `GW 10.0.2.2`, `DNS 10.0.2.3`), responde a pings ICMP (`0%` de perda) e permite mascarar o MAC diretamente em hardware (`22:ba:04:e4:b6:ca`, recebendo novo IP `10.0.2.16`), bloquear pacotes via `migFW` e inspecionar cada camada e byte bruto no `migShark`:
+
+| Terminal: Boot DHCP, `ifconfig`, `arp` e `ping` | Terminal: `migShark` (Dissector + Hex Dump) |
+| :---: | :---: |
+| ![Rede Shell](docs/Prints/24_rede_shell_ifconfig_ping.png) | ![migShark CLI](docs/Prints/27_rede_shark_cli_dissector.png) |
+
+| GUI: Indicador `NET: ON` no Cabeçalho | GUI: Network Manager + Ping OK |
+| :---: | :---: |
+| ![GUI Header Net](docs/Prints/25_gui_header_rede_dropdown.png) | ![GUI Network Manager](docs/Prints/26_gui_network_manager.png) |
+
+| GUI: Firewall `migFW` (Regra + DROP Log) | GUI: Privacidade `migShield` (MAC Mascarado) |
+| :---: | :---: |
+| ![GUI Firewall](docs/Prints/28_gui_firewall_migfw.png) | ![GUI Privacidade](docs/Prints/29_gui_privacidade_migshield.png) |
+
+| GUI: Analisador `migShark` (3 Painéis estilo Wireshark) |
+| :---: |
+| ![GUI migShark](docs/Prints/30_gui_migshark_pacotes.png) |
+
+---
+
+## Diagrama Geral da Arquitetura (v0.6)
 
 ```mermaid
 flowchart TD
-    Boot["Bootloader MBR (boot.asm - 512 bytes)<br/>Leitura LBA em Chunks (DAP) • Linha A20 • Transicao 16-bit para 32-bit"] --> Entry["Entrada do Kernel (0x10000)<br/>Configuracao de Pilha • Limpeza da Secao BSS • kernel_main"]
-    
-    Entry --> Core["Nucleo da Arquitetura x86 (Ring 0)<br/>GDT e TSS • Tabelas de Interrupcao (IDT / PIC 8259A) • Syscalls (int 0x80)"]
-    
-    Core --> Mem["Subsistema de Memoria<br/>PMM (Bitmap 4KB) • Paginacao 2 Niveis (VMM/CR3) • Alocador KHeap"]
-    Core --> Sched["Gerenciamento de Processos<br/>Scheduler Preemptivo (PIT 100Hz) • PCB • Isolamento de Falhas Ring 3"]
-    Core --> Hal["Camada de Drivers de Hardware<br/>Video PCI BGA • Disco ATA PIO • Teclado/Mouse PS/2 • CMOS RTC • PC Speaker"]
-    
-    Hal --> FS["Sistema de Arquivos MIGFS<br/>Diretorios Hierarquicos e Persistencia em Disco ATA"]
-    
-    Mem & Sched & FS --> UserSpace["Camada Interativa e Aplicacoes"]
-    
-    UserSpace --> Desktop["Ambiente Grafico System 7 (640x480 32-bit)<br/>migOS HD • TextEdit • Desenho (MacPaint) • System Profile"]
-    UserSpace --> CLI["Shell Interativo e Utilitarios<br/>Comandos POSIX • Editor Texto • Interpretador de Scripts • Calculadora"]
-    UserSpace --> BareMetalApps["Aplicacoes de Teste de Carga<br/>Emulador Game Boy (Pokemon Red com Save em Disco) • Snake Game"]
+    Boot["Bootloader 2 Estagios (boot.asm + stage2.asm)<br/>BIOS E820 (ate 4GB) • VBE DDC EDID (1920x1080) • Kernel @1MB"] --> Core["Nucleo x86 IA-32 (Ring 0)<br/>GDT/TSS • IDT/PIC • Syscalls int 0x80 • CPUID/SSE2/PAT WC"]
+
+    Core --> Mem["Memoria & Processos<br/>PMM (E820) • VMM 2-Niveis • KHeap Next-Fit • Scheduler PIT 100Hz"]
+    Core --> Storage["Armazenamento & Instalador<br/>ATA Multi-Drive • SATA AHCI DMA • MIGFS + /system.cfg • migOS Setup"]
+    Core --> Video["Video & Input<br/>VESA VBE / BGA Auto-Fit EDID • Teclado PS/2 • Mouse & TouchPad"]
+    Core --> Net["Subsistema de Rede Bare-Metal<br/>Intel e1000 PCI DMA • Ethernet/ARP/IPv4/ICMP/UDP/DHCP/DNS"]
+
+    Net --> NetSec["Seguranca & Analise de Trafego<br/>migFW (Firewall + Anti-ARP) • migShield (MAC Spoof/Stealth) • migShark (Dissector)"]
+
+    Mem & Storage & Video & NetSec --> UI["Ambiente Interativo"]
+    UI --> GUI["GUI System 7 Full HD (1920x1080)<br/>Header Completo • System Monitor • Network Security & migShark • migOS HD • TextEdit • Desenho • migBoy"]
+    UI --> CLI["Shell Modular (240x67 / HiDPI 2x)<br/>ifconfig • ping • nslookup • fw • privacy • shark • display • hwinfo • setup • snake"]
 ```
 
 ---
 
-## Roteiro Sugerido para Demonstração e Avaliação
+## Comandos Principais (Shell & Automação)
 
-Ao iniciar o sistema, o terminal interativo estará disponível imediatamente. Abaixo estão os comandos mais representativos para avaliar os diferentes aspectos do projeto:
+### Comandos de Rede, Segurança e Análise dentro do migOS
+- `ifconfig` / `ip` / `netinfo` — exibe status de `eth0`, placa PCI, MAC, link (Mbps), IPv4, Gateway, DNS e RX/TX.
+- `dhcp` / `net connect` / `net down` — realiza handshake DHCP 4-way ou desconecta a interface.
+- `ping <ip|dominio> [n]` — ping ICMP real com RTT e estatísticas de perda (ex.: `ping 10.0.2.2 4`).
+- `nslookup <dominio>` / `dns <dominio>` — consulta DNS real via UDP/53 (ex.: `nslookup google.com`).
+- `arp` — lista vizinhos ARP aprendidos na rede local.
+- `fw` — firewall `migFW` (`fw mode off|balanced|strict`, `fw add drop out icmp`, `fw log`, `fw clear`, `fw save`).
+- `privacy` / `shield` — privacidade `migShield` (`privacy mac random|restore`, `privacy stealth on|off`, `privacy cloak on|off`, `privacy dns auto|1.1.1.1|9.9.9.9`, `privacy panic`, `privacy save`).
+- `shark` / `tcpdump` / `netlog` — analisador de pacotes (`shark [all|arp|icmp|dhcp|dns|drop]`, `shark inspect <id>`, `shark clear`).
 
-1. **Inspeção de Processos, Paginação e Isolamento de Falhas (Ring 0 vs. Ring 3)**:
-   - `ps` — Lista os processos ativos, seus identificadores (PID), estado, nível de privilégio (Ring 0/3) e diretório de páginas (`CR3`).
-   - `pages` — Exibe o mapeamento ativo da paginação de dois níveis da arquitetura x86.
-   - `ring3` — Inicia um processo em modo usuário restrito (Ring 3) que interage com o kernel exclusivamente via chamadas de sistema (`int 0x80`).
-   - `faultdemo` e `gpfdemo` — Demonstram a proteção por hardware: um processo em Ring 3 tenta violar a memória do kernel (`#PF`) ou executar uma instrução privilegiada (`#GP`). O sistema operacional intercepta a exceção, exibe o relatório do registrador `CR2` e encerra apenas o processo infrator, mantendo o kernel estável.
+### Comandos de Hardware, Display, Sistema e Apps
+- `display` / `res` — adaptador de monitor (`display auto`, `display 1920x1080`, `display scale 1|2`, `display save`).
+- `hwinfo`, `cpuinfo`, `gpuinfo`, `lspci`, `e820`, `lsblk`, `ahci`, `top`, `power`, `mouse`.
+- `setup` / `install <disk_id>` — assistente gráfico ou CLI de instalação no HD/SSD.
+- `gui`, `snake`, `pokemon`, `edit <arq>`, `run <script.txt>`, `calc <expr>`, `ps`, `pages`, `ring3`, `faultdemo`.
 
-2. **Interface Gráfica e Aplicações Visuais**:
-   - `gui` — Inicia o ambiente gráfico 640x480 em 32 bits. A partir dele é possível abrir o gerenciador de arquivos **migOS HD**, criar textos no **TextEdit**, utilizar o aplicativo **Desenho** (`paint`) ou consultar o **System Profile**.
+### Compilação e Execução no Windows (`build.ps1`)
 
-3. **Persistência de Arquivos e Ferramentas de Terminal**:
-   - `free` e `df` — Apresentam métricas detalhadas de ocupação da memória RAM (PMM/KHeap) e do disco rígido ATA.
-   - `mkdir`, `cd`, `ls`, `edit <arquivo>`, `cat <arquivo>` — Permitem testar a criação e edição de diretórios e arquivos reais gravados em disco.
-   - `calc (25 + 15) * 4 / 2` — Executa o motor de análise sintática matemática integrado ao shell.
+```powershell
+# Compilar e testar instalacao completa em tela cheia 1920x1080 + HD virtual 32 MB + Rede e1000
+.\build.ps1 -InstallTest
 
-4. **Emulação Bare-Metal**:
-   - `pokemon` — Inicia o emulador de Game Boy executando *Pokémon Red* diretamente no kernel, com suporte a salvamento persistente em disco (`F5` para gravar o estado e `Esc` para retornar ao sistema).
+# Dar boot independente direto pelo HD instalado (com rede conectada ao PC hospedeiro)
+.\build.ps1 -BootInstalled
+
+# Compilar e abrir direto no Shell (pulando o Setup)
+.\build.ps1 -DirectBoot
+
+# Rodar em modo janela (1280x720) ou escolher resolucao especifica
+.\build.ps1 -BootInstalled -Windowed
+.\build.ps1 -BootInstalled -Resolution 1600x900
+
+# Apenas compilar tudo do zero (47 modulos C + 5 ASM) sem abrir QEMU
+.\build.ps1 -NoRun -Rebuild
+
+# Gravar migOS.img em pendrive USB real para hardware fisico (requer Admin)
+.\create_usb.ps1
+```
 
 ---
 
@@ -116,54 +171,44 @@ Ao iniciar o sistema, o terminal interativo estará disponível imediatamente. A
 ```text
 MigelSO/
 ├── boot/
-│   └── boot.asm            # Bootloader MBR de 512 bytes (16-bit Real Mode -> 32-bit Protected Mode)
-├── include/                # Interfaces públicas e cabeçalhos (.h) de todos os subsistemas
+│   ├── boot.asm            # Stage 1 MBR (512 bytes) -> carrega Stage 2
+│   └── stage2.asm          # Stage 2 (4 KB): A20, BIOS E820, VBE DDC EDID Widescreen, Kernel @1MB
+├── include/                # Cabecalhos (.h) de Kernel, Drivers, Rede, GUI, FS, LibC e Shell
 ├── kernel/
-│   ├── kernel.c            # Ponto de entrada C (kernel_main) e orquestração de inicialização
-│   ├── arch/i386/          # Estruturas da CPU: GDT, TSS, IDT, ISRs, PIC 8259A, PIT 8254 e Reboot
-│   ├── memory/             # Gerenciadores de memória física (PMM), virtual (VMM) e dinâmica (KHeap)
-│   ├── task/               # Escalonador preemptivo Round-Robin e controle de processos (PCB)
-│   ├── syscall/            # Despachante de chamadas de sistema (int 0x80) e validação de buffers
-│   ├── drivers/            # Drivers de hardware: Vídeo BGA, Disco ATA, Teclado, Mouse, RTC e Áudio
-│   ├── fs/                 # Implementação do sistema de arquivos hierárquico e persistente MIGFS
-│   ├── gui/                # Subsistema gráfico Mac OS System 7 e aplicações integradas
-│   ├── emulator/           # Port bare-metal do emulador de Game Boy (Peanut-GB)
-│   ├── editor/             # Editor de texto em tela cheia para o terminal
-│   ├── interpreter/        # Interpretador de scripts .txt e avaliador de expressões aritméticas
-│   └── games/              # Implementação nativa do jogo Snake
-├── libc/                   # Biblioteca C freestanding (stdio, stdlib, string, time)
-├── shell/                  # Interpretador de comandos interativo (CLI)
-├── linker.ld               # Script do GNU Linker para alinhamento de seções a partir de 0x10000
-└── build.ps1               # Automação de montagem, compilação, geração de imagem e execução no QEMU
+│   ├── kernel.c            # Orquestracao principal do kernel v0.6 (CPU, FB, VMM, Disk, Net, Setup/GUI/Shell)
+│   ├── sysconfig.c         # Configuracao persistente (/system.cfg): user, host, display, fw, privacy
+│   ├── arch/i386/          # CPUID/SSE2/MSR, GDT/TSS, IDT, ISRs, PIC 8259A, PIT 8254, Reboot
+│   ├── memory/             # PMM (E820 ate 4 GB), VMM (2 niveis + PAT WC/UC), KHeap Next-Fit
+│   ├── drivers/
+│   │   ├── net/e1000.c     # Driver PCI Intel PRO/1000 (MMIO + DMA RX/TX + MAC Spoofing RAL0/RAH0)
+│   │   ├── video/          # Framebuffer dinamico (VBE + BGA EDID Auto-Fit) e GPU (PAT WC)
+│   │   ├── disk/           # ATA multi-drive, SATA AHCI DMA e camada unificada disk.c
+│   │   ├── pci/            # Enumeracao PCI completa (GPU, Storage, Network)
+│   │   └── keyboard/mouse/ # Drivers PS/2 desacoplados + TouchPad Synaptics/ALPS
+│   ├── net/
+│   │   ├── net.c           # Pilha Ethernet II, ARP, IPv4, ICMP Ping, UDP, DHCP 4-way e DNS (UDP/53)
+│   │   └── net_sec.c       # Firewall migFW, Privacidade migShield e Dissector migShark (Wireshark-like)
+│   ├── installer/setup.c   # Instalador grafico fullscreen "migOS Setup"
+│   ├── gui/                # Desktop System 7 (1920x1080), System Monitor, Network Security & migShark
+│   ├── fs/                 # MIGFS persistente + camada VFS
+│   ├── emulator/           # Emulador bare-metal de Game Boy (Peanut-GB / Pokemon Red)
+│   └── games/snake.c       # Snake classico em caracteres adaptado a tela cheia (PIT 100 Hz)
+├── libc/                   # Biblioteca C freestanding propria
+├── shell/                  # Shell modular (shell.c, readline.c, cmd_hw.c)
+├── docs/
+│   ├── artigo_tutorial_ieee.tex / .pdf  # Artigo academico IEEE completo com figuras
+│   ├── Prints/                          # 30 capturas de tela 1920x1080 documentadas
+│   └── evolucao_v06_e_instalador.txt    # Registro arquitetural v0.6
+├── create_usb.ps1          # Utilitario grafico Windows para gravar pendrive bootavel
+└── build.ps1               # Automacao de build, auto-deteccao de monitor e execucao no QEMU
 ```
 
 ---
 
-## Compilação e Execução
+## Autor e Orientação Acadêmica
 
-O projeto dispõe de um script de automação em PowerShell (`build.ps1`) que realiza a montagem dos arquivos Assembly com o NASM, compila os módulos C com as flags `-m32 -ffreestanding -fno-builtin -nostdlib`, realiza a linkagem via `linker.ld`, constrói a imagem de disco unificada `migOS.img` (combinando o MBR no setor 0, o binário do kernel alinhado e a partição de dados do MIGFS) e inicia o emulador QEMU.
+- **Autor**: Miguel Pereira (RA: 115333) — `miguelpegasus8@alunos.fho.edu.br`
+- **Orientador**: Prof. Dr. Maurício Acconcia Dias — `macdias@fho.edu.br`
+- **Instituição**: Curso de Engenharia da Computação — **FHO (Fundação Hermínio Ometto)**
 
-### Pré-requisitos (Ambiente Windows)
-- **GCC** com suporte a geração de código de 32 bits (`i686` / `-m32`) e **GNU Binutils** (`ld`, `objcopy`), disponíveis via MinGW-w64 ou MSYS2.
-- **QEMU** (`qemu-system-i386` ou `qemu-system-x86_64`).
-- **NASM** (o binário portátil `nasm.exe` já acompanha a raiz do projeto).
-
-### Comandos de Execução
-
-Para compilar todo o código-fonte e iniciar imediatamente a máquina virtual:
-
-```powershell
-.\build.ps1
-```
-
-Para apenas compilar e gerar a imagem de disco `migOS.img` sem iniciar o emulador:
-
-```powershell
-.\build.ps1 -NoRun
-```
-
----
-
-## Autor
-
-Desenvolvido por **Miguel Pereira** como projeto prático da disciplina de **Sistemas Operacionais (2026)**, com foco na compreensão aprofundada de programação em baixo nível, arquitetura de processadores x86, gerência de memória e construção de sistemas operacionais.
+Desenvolvido na disciplina de **Sistemas Operacionais (2026)**, unindo engenharia de baixo nível em x86, sistemas operacionais bare-metal, segurança de redes e análise de pacotes.

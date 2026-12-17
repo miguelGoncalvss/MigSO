@@ -1,10 +1,18 @@
 #include <gui/gui.h>
-#include <drivers/bga.h>
+#include <gui/gfx.h>
+#include <gui/app_sysmon.h>
+#include <gui/app_net.h>
+#include <net/net.h>
+#include <net/net_sec.h>
+#include <drivers/e1000.h>
+#include <drivers/fb.h>
+#include <drivers/gpu.h>
 #include <drivers/vga.h>
 #include <drivers/mouse.h>
 #include <drivers/keyboard.h>
 #include <drivers/rtc.h>
 #include <drivers/sound.h>
+#include <arch/i386/cpu.h>
 #include <arch/i386/timer.h>
 #include <arch/i386/reboot.h>
 #include <kernel/kheap.h>
@@ -15,9 +23,10 @@
 #include <emulator/gameboy.h>
 #include <libc/stdio.h>
 #include <libc/stdlib.h>
-#include "font8x8.h"
+#include <gui/font8x8.h>
 
-static uint32_t* backbuffer = NULL;
+// Backbuffer dinamico gerenciado pelo modulo kernel/gui/gfx.c
+#define backbuffer (gfx_get_backbuffer())
 
 // Sprite 12x18 do cursor classico System 7
 static const uint8_t cursor_sprite[18][12] = {
@@ -221,189 +230,29 @@ static const uint8_t icon_trash_20x22[22][20] = {
     {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
 };
 
-// ============================================================
-// Primitivas Graficas
-// ============================================================
-
-void gui_draw_pixel(int x, int y, uint32_t color) {
-    if (x >= 0 && x < GUI_WIDTH && y >= 0 && y < GUI_HEIGHT) {
-        backbuffer[y * GUI_WIDTH + x] = color;
-    }
-}
-
-void gui_draw_line_h(int x, int y, int w, uint32_t color) {
-    if (y < 0 || y >= GUI_HEIGHT) return;
-    for (int i = 0; i < w; i++) {
-        int px = x + i;
-        if (px >= 0 && px < GUI_WIDTH) {
-            backbuffer[y * GUI_WIDTH + px] = color;
-        }
-    }
-}
-
-void gui_draw_line_v(int x, int y, int h, uint32_t color) {
-    if (x < 0 || x >= GUI_WIDTH) return;
-    for (int i = 0; i < h; i++) {
-        int py = y + i;
-        if (py >= 0 && py < GUI_HEIGHT) {
-            backbuffer[py * GUI_WIDTH + x] = color;
-        }
-    }
-}
-
-void gui_draw_rect_fill(int x, int y, int w, int h, uint32_t color) {
-    if (w <= 0 || h <= 0) return;
-    int x1 = x < 0 ? 0 : x;
-    int y1 = y < 0 ? 0 : y;
-    int x2 = x + w;
-    int y2 = y + h;
-    if (x2 > GUI_WIDTH)  x2 = GUI_WIDTH;
-    if (y2 > GUI_HEIGHT) y2 = GUI_HEIGHT;
-    if (x1 >= x2 || y1 >= y2) return;
-
-    int fill_w = x2 - x1;
-    for (int j = y1; j < y2; j++) {
-        uint32_t* row = &backbuffer[j * GUI_WIDTH + x1];
-        int count = fill_w;
-        while (count >= 4) {
-            row[0] = color;
-            row[1] = color;
-            row[2] = color;
-            row[3] = color;
-            row += 4;
-            count -= 4;
-        }
-        while (count--) {
-            *row++ = color;
-        }
-    }
-}
-
-void gui_draw_rect(int x, int y, int w, int h, uint32_t color) {
-    if (w <= 0 || h <= 0) return;
-    gui_draw_line_h(x, y, w, color);
-    gui_draw_line_h(x, y + h - 1, w, color);
-    gui_draw_line_v(x, y, h, color);
-    gui_draw_line_v(x + w - 1, y, h, color);
-}
-
-void gui_draw_inset_frame(int x, int y, int w, int h) {
-    if (w <= 0 || h <= 0) return;
-    gui_draw_rect_fill(x, y, w, h, GUI_COLOR_WHITE);
-    gui_draw_line_h(x, y, w, GUI_COLOR_DARK_GRAY);
-    gui_draw_line_v(x, y, h, GUI_COLOR_DARK_GRAY);
-    gui_draw_line_h(x, y + h - 1, w, GUI_COLOR_MID_GRAY);
-    gui_draw_line_v(x + w - 1, y, h, GUI_COLOR_MID_GRAY);
-}
-
-void gui_draw_button(int x, int y, int w, int h, const char* text, int is_pressed) {
-    if (w <= 0 || h <= 0) return;
-    if (is_pressed) {
-        gui_draw_rect_fill(x, y, w, h, GUI_COLOR_BLACK);
-        int tlen = (int)strlen(text) * 8;
-        int tx = x + (w - tlen) / 2;
-        int ty = y + (h - 14) / 2;
-        gui_draw_string(tx, ty, text, GUI_COLOR_WHITE);
-    } else {
-        gui_draw_rect_fill(x, y, w, h, GUI_COLOR_LIGHT_GRAY);
-        gui_draw_rect(x, y, w, h, GUI_COLOR_BLACK);
-        gui_draw_line_h(x + 1, y + 1, w - 2, GUI_COLOR_WHITE);
-        gui_draw_line_v(x + 1, y + 1, h - 2, GUI_COLOR_WHITE);
-        gui_draw_line_h(x + 1, y + h - 2, w - 2, GUI_COLOR_MID_GRAY);
-        gui_draw_line_v(x + w - 2, y + 1, h - 2, GUI_COLOR_MID_GRAY);
-        int tlen = (int)strlen(text) * 8;
-        int tx = x + (w - tlen) / 2;
-        int ty = y + (h - 14) / 2;
-        gui_draw_string(tx, ty, text, GUI_COLOR_BLACK);
-    }
-}
-
-void gui_draw_char(int x, int y, char c, uint32_t fg) {
-    unsigned char uc = (unsigned char)c;
-    if (uc > 127) uc = ' ';
-    const uint8_t* glyph = font8x8_basic[uc];
-    for (int cy = 0; cy < 8; cy++) {
-        int py1 = y + (cy * 2);
-        int py2 = py1 + 1;
-        if (py1 < 0 || py2 >= GUI_HEIGHT) continue;
-        uint8_t row = glyph[cy];
-        uint32_t* row1 = &backbuffer[py1 * GUI_WIDTH + x];
-        uint32_t* row2 = &backbuffer[py2 * GUI_WIDTH + x];
-        for (int cx = 0; cx < 8; cx++) {
-            int px = x + cx;
-            if (px >= 0 && px < GUI_WIDTH && (row & (1 << (7 - cx)))) {
-                row1[cx] = fg;
-                row2[cx] = fg;
-            }
-        }
-    }
-}
-
-void gui_draw_char_clipped(int x, int y, char c, uint32_t fg, int min_x, int max_x, int min_y, int max_y) {
-    unsigned char uc = (unsigned char)c;
-    if (uc > 127) uc = ' ';
-    const uint8_t* glyph = font8x8_basic[uc];
-    for (int cy = 0; cy < 8; cy++) {
-        int py1 = y + (cy * 2);
-        int py2 = py1 + 1;
-        uint8_t row = glyph[cy];
-        for (int cx = 0; cx < 8; cx++) {
-            int px = x + cx;
-            if (px < min_x || px > max_x) continue;
-            if (row & (1 << (7 - cx))) {
-                if (py1 >= min_y && py1 <= max_y) gui_draw_pixel(px, py1, fg);
-                if (py2 >= min_y && py2 <= max_y) gui_draw_pixel(px, py2, fg);
-            }
-        }
-    }
-}
-
-void gui_draw_string(int x, int y, const char* str, uint32_t fg) {
-    if (!str) return;
-    for (int i = 0; str[i] != '\0'; i++) {
-        gui_draw_char(x + (i * 8), y, str[i], fg);
-    }
-}
-
-void gui_draw_string_clipped(int x, int y, const char* str, uint32_t fg, int max_x) {
-    if (!str) return;
-    for (int i = 0; str[i] != '\0'; i++) {
-        int px = x + (i * 8);
-        if (px > max_x) break;
-        if (px + 7 > max_x) {
-            gui_draw_char_clipped(px, y, str[i], fg, 0, max_x, 0, GUI_HEIGHT - 1);
-        } else {
-            gui_draw_char(px, y, str[i], fg);
-        }
-    }
-}
-
-void gui_draw_string_win(gui_window_t* win, int rel_x, int rel_y, const char* str, uint32_t fg) {
-    if (!win || !win->is_open || !str) return;
-    int abs_x = win->x + rel_x;
-    int abs_y = win->y + rel_y;
-    int max_x = win->x + win->w - 6;
-    gui_draw_string_clipped(abs_x, abs_y, str, fg, max_x);
-}
-
 static void draw_desktop_background(void) {
-    // Padrao 50% Gray Stipple classico do Mac OS System 7 pre-calculado em scanlines
-    static uint32_t pattern_even[GUI_WIDTH];
-    static uint32_t pattern_odd[GUI_WIDTH];
-    static int initialized = 0;
+    // Padrao 50% Gray Stipple classico do Mac OS System 7 adaptado a resolucao dinamica
+    static uint32_t pattern_even[GUI_MAX_WIDTH];
+    static uint32_t pattern_odd[GUI_MAX_WIDTH];
+    static int last_w = 0;
 
-    if (!initialized) {
-        for (int x = 0; x < GUI_WIDTH; x++) {
+    int stride = GUI_WIDTH;
+    int gw = (stride > GUI_MAX_WIDTH) ? GUI_MAX_WIDTH : stride;
+    int gh = GUI_HEIGHT;
+
+    if (last_w != gw) {
+        for (int x = 0; x < gw; x++) {
             pattern_even[x] = (x % 2 == 0) ? GUI_COLOR_LIGHT_GRAY : GUI_COLOR_WHITE;
             pattern_odd[x]  = (x % 2 == 0) ? GUI_COLOR_WHITE : GUI_COLOR_LIGHT_GRAY;
         }
-        initialized = 1;
+        last_w = gw;
     }
 
-    for (int y = 0; y < GUI_HEIGHT; y++) {
-        uint32_t* dst = &backbuffer[y * GUI_WIDTH];
+    uint32_t* bb = backbuffer;
+    for (int y = 0; y < gh; y++) {
+        uint32_t* dst = &bb[(size_t)y * (size_t)stride];
         const uint32_t* src = (y % 2 == 0) ? pattern_even : pattern_odd;
-        memcpy(dst, src, GUI_WIDTH * sizeof(uint32_t));
+        memcpy(dst, src, (size_t)gw * sizeof(uint32_t));
     }
 }
 
@@ -471,14 +320,33 @@ static void draw_menu_bar(int active_menu) {
     gui_draw_rect_fill(0, 0, GUI_WIDTH, 20, GUI_COLOR_WHITE);
     gui_draw_line_h(0, 20, GUI_WIDTH, GUI_COLOR_BLACK);
 
-    // Apple / migOS Logo
+    // Apple / migOS Logo + Botoes do Cabecalho Superior (todos funcionais)
     gui_draw_char(8, 2, 1, GUI_COLOR_BLACK);
     gui_draw_string(24, 2, "migOS", GUI_COLOR_BLACK);
-    gui_draw_string(85, 2, "File", GUI_COLOR_BLACK);
-    gui_draw_string(135, 2, "Edit", GUI_COLOR_BLACK);
-    gui_draw_string(185, 2, "View", GUI_COLOR_BLACK);
-    gui_draw_string(235, 2, "Special", GUI_COLOR_BLACK);
-    gui_draw_string(305, 2, "Help", GUI_COLOR_BLACK);
+    gui_draw_string(84, 2, "File", GUI_COLOR_BLACK);
+    gui_draw_string(136, 2, "Edit", GUI_COLOR_BLACK);
+    gui_draw_string(188, 2, "View", GUI_COLOR_BLACK);
+    gui_draw_string(240, 2, "Special", GUI_COLOR_BLACK);
+    gui_draw_string(316, 2, "Help", GUI_COLOR_BLACK);
+    gui_draw_line_v(358, 3, 14, GUI_COLOR_MID_GRAY);
+    gui_draw_string(368, 2, "System Monitor", GUI_COLOR_ACCENT_BLUE);
+
+    // Indicador de Rede ao vivo no Cabecalho Superior (ao lado do Relogio RTC)
+    const net_state_t* ns = net_get_state();
+    int net_btn_x = GUI_WIDTH - 178;
+    int net_btn_w = 90;
+    const char* net_lbl = ns->connected ? "NET: ON" : "NET: OFF";
+    uint32_t dot_col = ns->connected ? 0x0000BB00 : 0x00CC0000;
+    if (active_menu == 9) {
+        gui_draw_rect_fill(net_btn_x, 0, net_btn_w, 20, GUI_COLOR_BLACK);
+        gui_draw_rect_fill(net_btn_x + 6, 6, 8, 8, dot_col);
+        gui_draw_string(net_btn_x + 18, 2, net_lbl, GUI_COLOR_WHITE);
+    } else {
+        gui_draw_line_v(net_btn_x - 2, 3, 14, GUI_COLOR_MID_GRAY);
+        gui_draw_rect_fill(net_btn_x + 6, 6, 8, 8, dot_col);
+        gui_draw_string(net_btn_x + 18, 2, net_lbl, ns->connected ? 0x00007700 : 0x00AA0000);
+    }
+    gui_draw_line_v(GUI_WIDTH - 86, 3, 14, GUI_COLOR_MID_GRAY);
 
     // Relogio Real CMOS / RTC no canto superior direito
     char rtc_time_str[16];
@@ -490,85 +358,139 @@ static void draw_menu_bar(int active_menu) {
         gui_draw_rect_fill(4, 0, 68, 20, GUI_COLOR_BLACK);
         gui_draw_char(8, 2, 1, GUI_COLOR_WHITE);
         gui_draw_string(24, 2, "migOS", GUI_COLOR_WHITE);
-    } else if (active_menu == 2) { // Menu Special
-        gui_draw_rect_fill(230, 0, 68, 20, GUI_COLOR_BLACK);
-        gui_draw_string(235, 2, "Special", GUI_COLOR_WHITE);
     } else if (active_menu == 3) { // Menu File
-        gui_draw_rect_fill(80, 0, 48, 20, GUI_COLOR_BLACK);
-        gui_draw_string(85, 2, "File", GUI_COLOR_WHITE);
+        gui_draw_rect_fill(76, 0, 48, 20, GUI_COLOR_BLACK);
+        gui_draw_string(84, 2, "File", GUI_COLOR_WHITE);
+    } else if (active_menu == 5) { // Menu Edit
+        gui_draw_rect_fill(128, 0, 48, 20, GUI_COLOR_BLACK);
+        gui_draw_string(136, 2, "Edit", GUI_COLOR_WHITE);
+    } else if (active_menu == 6) { // Menu View
+        gui_draw_rect_fill(180, 0, 48, 20, GUI_COLOR_BLACK);
+        gui_draw_string(188, 2, "View", GUI_COLOR_WHITE);
+    } else if (active_menu == 2) { // Menu Special
+        gui_draw_rect_fill(232, 0, 72, 20, GUI_COLOR_BLACK);
+        gui_draw_string(240, 2, "Special", GUI_COLOR_WHITE);
+    } else if (active_menu == 7) { // Menu Help
+        gui_draw_rect_fill(308, 0, 48, 20, GUI_COLOR_BLACK);
+        gui_draw_string(316, 2, "Help", GUI_COLOR_WHITE);
+    } else if (active_menu == 8) { // Menu System Monitor (Header)
+        gui_draw_rect_fill(360, 0, 128, 20, GUI_COLOR_BLACK);
+        gui_draw_string(368, 2, "System Monitor", GUI_COLOR_WHITE);
     } else if (active_menu == 4) { // Menu Relogio / RTC
         gui_draw_rect_fill(GUI_WIDTH - 82, 0, 80, 20, GUI_COLOR_BLACK);
         gui_draw_string(GUI_WIDTH - 76, 2, rtc_time_str, GUI_COLOR_WHITE);
     }
 }
 
+static void draw_dropdown_list(int mx, int my, int mw, const char** items, int count, int hover_item) {
+    int mh = 8 + (count * 18);
+    gui_draw_rect_fill(mx + 3, my + 3, mw, mh, GUI_COLOR_BLACK);
+    gui_draw_rect_fill(mx, my, mw, mh, GUI_COLOR_WHITE);
+    gui_draw_rect(mx, my, mw, mh, GUI_COLOR_BLACK);
+
+    for (int i = 0; i < count; i++) {
+        int iy = my + 4 + (i * 18);
+        if (hover_item == i) {
+            gui_draw_rect_fill(mx + 2, iy - 2, mw - 4, 18, GUI_COLOR_BLACK);
+            gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_WHITE);
+        } else {
+            gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_BLACK);
+        }
+    }
+}
+
 static void draw_dropdown_menu(int menu_id, int hover_item) {
     if (menu_id == 1) {
-        // Menu "migOS"
-        int mx = 4, my = 21, mw = 165, mh = 98;
-        gui_draw_rect_fill(mx + 3, my + 3, mw, mh, GUI_COLOR_BLACK);
-        gui_draw_rect_fill(mx, my, mw, mh, GUI_COLOR_WHITE);
-        gui_draw_rect(mx, my, mw, mh, GUI_COLOR_BLACK);
-
-        const char* items[] = {
+        static const char* items[] = {
             "About migOS...",
-            "System Profile",
+            "System Monitor",
+            "Network Manager",
+            "migOS HD (Arquivos)",
             "Text Editor (GUI)",
             "Paint (Desenho)",
             "Exit to Terminal"
         };
-
-        for (int i = 0; i < 5; i++) {
-            int iy = my + 4 + (i * 18);
-            if (hover_item == i) {
-                gui_draw_rect_fill(mx + 2, iy - 2, mw - 4, 18, GUI_COLOR_BLACK);
-                gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_WHITE);
-            } else {
-                gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_BLACK);
-            }
-        }
-    } else if (menu_id == 2) {
-        // Menu "Special"
-        int mx = 230, my = 21, mw = 175, mh = 116;
-        gui_draw_rect_fill(mx + 3, my + 3, mw, mh, GUI_COLOR_BLACK);
-        gui_draw_rect_fill(mx, my, mw, mh, GUI_COLOR_WHITE);
-        gui_draw_rect(mx, my, mw, mh, GUI_COLOR_BLACK);
-
-        const char* items[] = {
-            "Text Editor",
-            "Desenho (Paint)",
-            "Game Boy (migBoy)",
-            "Snake Game",
-            "Restart migOS",
-            "Shut Down (CLI)"
-        };
-
-        for (int i = 0; i < 6; i++) {
-            int iy = my + 4 + (i * 18);
-            if (hover_item == i) {
-                gui_draw_rect_fill(mx + 2, iy - 2, mw - 4, 18, GUI_COLOR_BLACK);
-                gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_WHITE);
-            } else {
-                gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_BLACK);
-            }
-        }
+        draw_dropdown_list(4, 21, 175, items, 7, hover_item);
     } else if (menu_id == 3) {
-        // Menu "File"
-        int mx = 80, my = 21, mw = 160, mh = 98;
-        gui_draw_rect_fill(mx + 3, my + 3, mw, mh, GUI_COLOR_BLACK);
-        gui_draw_rect_fill(mx, my, mw, mh, GUI_COLOR_WHITE);
-        gui_draw_rect(mx, my, mw, mh, GUI_COLOR_BLACK);
-
-        const char* items[] = {
+        static const char* items[] = {
             "New Document",
+            "Open migOS HD",
             "Open TextEdit",
             "Open Desenho",
             "Save Active File",
             "Close Window"
         };
+        draw_dropdown_list(76, 21, 175, items, 6, hover_item);
+    } else if (menu_id == 5) {
+        static const char* items[] = {
+            "Insert Date/Time",
+            "Clear Text Buffer",
+            "Clear Paint Canvas",
+            "Pen Tool (Desenho)",
+            "Eraser Tool (Desenho)"
+        };
+        draw_dropdown_list(128, 21, 185, items, 5, hover_item);
+    } else if (menu_id == 6) {
+        static const char* items[] = {
+            "Arrange Windows",
+            "Show All Apps",
+            "Close All Windows",
+            "Refresh Desktop",
+            "Toggle System Monitor"
+        };
+        draw_dropdown_list(180, 21, 185, items, 5, hover_item);
+    } else if (menu_id == 2) {
+        static const char* items[] = {
+            "Text Editor",
+            "Desenho (Paint)",
+            "Game Boy (migBoy)",
+            "Snake Game",
+            "Sync Disk (MIGFS)",
+            "Restart migOS",
+            "Shut Down (CLI)"
+        };
+        draw_dropdown_list(232, 21, 180, items, 7, hover_item);
+    } else if (menu_id == 7) {
+        static const char* items[] = {
+            "migOS User Guide",
+            "Keyboard Shortcuts",
+            "Hardware & Display",
+            "Open System Monitor"
+        };
+        draw_dropdown_list(308, 21, 195, items, 4, hover_item);
+    } else if (menu_id == 8) {
+        // Painel Dropdown "System Monitor" integrado ao Cabecalho Superior
+        int mx = 360, my = 21, mw = 232, mh = 144;
+        gui_draw_rect_fill(mx + 3, my + 3, mw, mh, GUI_COLOR_BLACK);
+        gui_draw_rect_fill(mx, my, mw, mh, GUI_COLOR_WHITE);
+        gui_draw_rect(mx, my, mw, mh, GUI_COLOR_BLACK);
 
+        // Telemetria ao vivo no topo do dropdown
+        char stat1[64], stat2[64];
+        size_t ram_used_mb = pmm_get_used_memory() / (1024 * 1024);
+        size_t ram_tot_mb  = pmm_get_total_memory() / (1024 * 1024);
+        const char* pmode  = (cpu_get_power_profile() == CPU_POWER_PERFORMANCE) ? "PERF" :
+                             (cpu_get_power_profile() == CPU_POWER_POWERSAVE)   ? "SAVE" : "BAL";
+        snprintf(stat1, sizeof(stat1), "CPU: %u%% | Perfil: %s",
+                 (unsigned int)cpu_get_usage_percent(), pmode);
+        snprintf(stat2, sizeof(stat2), "RAM: %u/%u MB %s",
+                 (unsigned int)ram_used_mb, (unsigned int)ram_tot_mb,
+                 gpu_get_info()->pat_wc_active ? "[PAT WC]" : "");
+
+        gui_draw_rect_fill(mx + 2, my + 2, mw - 4, 40, GUI_COLOR_TITLE_BLUE);
+        gui_draw_string(mx + 8, my + 4, stat1, GUI_COLOR_WHITE);
+        gui_draw_string(mx + 8, my + 22, stat2, GUI_COLOR_LIGHT_GRAY);
+        gui_draw_line_h(mx + 2, my + 43, mw - 4, GUI_COLOR_BLACK);
+
+        static const char* items[] = {
+            "Open Monitor Window",
+            "Power: Balanced",
+            "Power: Performance",
+            "Power: Powersave",
+            "Hide Monitor Window"
+        };
         for (int i = 0; i < 5; i++) {
-            int iy = my + 4 + (i * 18);
+            int iy = my + 48 + (i * 18);
             if (hover_item == i) {
                 gui_draw_rect_fill(mx + 2, iy - 2, mw - 4, 18, GUI_COLOR_BLACK);
                 gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_WHITE);
@@ -600,49 +522,49 @@ static void draw_dropdown_menu(int menu_id, int hover_item) {
 
         gui_draw_line_h(mx + 8, my + 68, mw - 16, GUI_COLOR_LIGHT_GRAY);
         gui_draw_string(mx + 12, my + 74, up_str, GUI_COLOR_DARK_GRAY);
+    } else if (menu_id == 9) {
+        // Painel Dropdown "Rede / eth0" no canto superior direito
+        int mx = GUI_WIDTH - 265, my = 21, mw = 260, mh = 164;
+        gui_draw_rect_fill(mx + 3, my + 3, mw, mh, GUI_COLOR_BLACK);
+        gui_draw_rect_fill(mx, my, mw, mh, GUI_COLOR_WHITE);
+        gui_draw_rect(mx, my, mw, mh, GUI_COLOR_BLACK);
+
+        const net_state_t* ns = net_get_state();
+        char s1[48], s2[48], ipb[20], gwb[20];
+        uint32_t hdr_col = ns->connected ? 0x001E7E34 : 0x00AA2222;
+        if (ns->connected) {
+            snprintf(s1, sizeof(s1), "eth0: CONECTADO | FW:%s", fw_get_mode_name(fw_get_mode()));
+            net_format_ip(ns->ip, ipb, sizeof(ipb));
+            net_format_ip(ns->gateway, gwb, sizeof(gwb));
+            snprintf(s2, sizeof(s2), "IP:%s GW:%s", ipb, gwb);
+        } else {
+            strcpy(s1, "eth0: DESCONECTADO");
+            snprintf(s2, sizeof(s2), "%s", ns->status_text ? ns->status_text : "Sem conexao");
+        }
+
+        gui_draw_rect_fill(mx + 2, my + 2, mw - 4, 40, hdr_col);
+        gui_draw_string_clipped(mx + 8, my + 4, s1, GUI_COLOR_WHITE, mx + mw - 6);
+        gui_draw_string_clipped(mx + 8, my + 22, s2, GUI_COLOR_LIGHT_GRAY, mx + mw - 6);
+        gui_draw_line_h(mx + 2, my + 43, mw - 4, GUI_COLOR_BLACK);
+
+        static const char* items[] = {
+            "Network Manager (eth0)",
+            "Firewall (migFW)",
+            "Privacidade (migShield)",
+            "migShark (Pacotes)",
+            "Test Ping (Gateway)",
+            "Disconnect eth0"
+        };
+        for (int i = 0; i < 6; i++) {
+            int iy = my + 48 + (i * 18);
+            if (hover_item == i) {
+                gui_draw_rect_fill(mx + 2, iy - 2, mw - 4, 18, GUI_COLOR_BLACK);
+                gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_WHITE);
+            } else {
+                gui_draw_string(mx + 8, iy, items[i], GUI_COLOR_BLACK);
+            }
+        }
     }
-}
-
-void gui_draw_window(gui_window_t* win) {
-    if (!win->is_open) return;
-
-    // Sombra da janela (3px)
-    gui_draw_rect_fill(win->x + 3, win->y + 3, win->w, win->h, GUI_COLOR_BLACK);
-
-    // Corpo da janela
-    gui_draw_rect_fill(win->x, win->y, win->w, win->h, GUI_COLOR_WHITE);
-    gui_draw_rect(win->x, win->y, win->w, win->h, GUI_COLOR_BLACK);
-
-    // Barra de Titulo com Pinstripes
-    gui_draw_rect_fill(win->x + 1, win->y + 1, win->w - 2, 19, GUI_COLOR_WHITE);
-    for (int line_y = win->y + 3; line_y <= win->y + 17; line_y += 2) {
-        gui_draw_line_h(win->x + 24, line_y, win->w - 32, GUI_COLOR_DARK_GRAY);
-    }
-
-    // Go-Away Box (Botao Fechar quadrado classico Mac OS System 7)
-    int box_x = win->x + 5;
-    int box_y = win->y + 4;
-    gui_draw_rect(box_x, box_y, 13, 13, GUI_COLOR_BLACK);
-
-    if (win->close_pressed) {
-        // Animacao / Estado Pressionado (Mac OS 7 Go-Away Box)
-        gui_draw_rect_fill(box_x + 1, box_y + 1, 11, 11, GUI_COLOR_LIGHT_GRAY);
-        gui_draw_rect(box_x + 2, box_y + 2, 9, 9, GUI_COLOR_MID_GRAY);
-        gui_draw_rect_fill(box_x + 3, box_y + 3, 7, 7, GUI_COLOR_BLACK);
-    } else {
-        // Estado Normal
-        gui_draw_rect_fill(box_x + 1, box_y + 1, 11, 11, GUI_COLOR_WHITE);
-        gui_draw_rect(box_x + 2, box_y + 2, 9, 9, GUI_COLOR_LIGHT_GRAY);
-    }
-
-    // Titulo centralizado
-    int title_len = (int)strlen(win->title) * 8;
-    int title_x = win->x + (win->w / 2) - (title_len / 2);
-    gui_draw_rect_fill(title_x - 6, win->y + 2, title_len + 12, 16, GUI_COLOR_WHITE);
-    gui_draw_string(title_x, win->y + 2, win->title, GUI_COLOR_BLACK);
-
-    // Linha divisoria da barra de titulo
-    gui_draw_line_h(win->x, win->y + 20, win->w, GUI_COLOR_BLACK);
 }
 
 static void draw_mouse_cursor(int mx, int my) {
@@ -700,10 +622,14 @@ static void gui_save_editor_file(void) {
 #define WIN_ID_SCRIPT_OUT 4
 #define WIN_ID_DESENHO    5
 #define WIN_ID_GAMEBOY    6
+#define WIN_ID_SYSMON     7
+#define WIN_ID_HELP       8
+#define WIN_ID_NET        9
 
-#define NUM_GUI_WINDOWS   6
+#define NUM_GUI_WINDOWS   9
 
-static int z_order[NUM_GUI_WINDOWS] = { WIN_ID_ABOUT, WIN_ID_FILES, WIN_ID_EDITOR, WIN_ID_SCRIPT_OUT, WIN_ID_DESENHO, WIN_ID_GAMEBOY };
+static int z_order[NUM_GUI_WINDOWS] = { WIN_ID_ABOUT, WIN_ID_FILES, WIN_ID_EDITOR, WIN_ID_SCRIPT_OUT, WIN_ID_DESENHO, WIN_ID_GAMEBOY, WIN_ID_SYSMON, WIN_ID_HELP, WIN_ID_NET };
+static int gui_help_page = 0; // 0 = Guia de Uso, 1 = Atalhos de Teclado
 
 static void bring_window_to_front(int win_id) {
     int idx = -1;
@@ -729,7 +655,7 @@ static void render_win_about(gui_window_t* win) {
     gui_draw_string_win(win, 44, 30, "migOS System 7 Classic Desktop", GUI_COLOR_BLACK);
     gui_draw_line_h(win->x + 12, win->y + 52, win->w - 24, GUI_COLOR_LIGHT_GRAY);
 
-    gui_draw_string_win(win, 14, 58, "Sistema Operacional: migOS Kernel v0.5", GUI_COLOR_DARK_GRAY);
+    gui_draw_string_win(win, 14, 58, "Sistema Operacional: migOS Kernel v0.6", GUI_COLOR_DARK_GRAY);
     gui_draw_string_win(win, 14, 76, "Arquitetura: x86 IA-32 / Modo Protegido (Ring 0)", GUI_COLOR_DARK_GRAY);
 
     char dt_str[64];
@@ -750,13 +676,55 @@ static void render_win_about(gui_window_t* win) {
     sprintf(mem_str, "Heap Dinamico: %u KB Livres de 8 MB", (unsigned int)(kheap_get_free_bytes() / 1024));
     gui_draw_string_win(win, 14, 148, mem_str, GUI_COLOR_DARK_GRAY);
 
-    gui_draw_string_win(win, 14, 166, "Display: 640x480 @ 32-bit True Color (BGA LFB)", GUI_COLOR_DARK_GRAY);
+    char disp_str[80];
+    const fb_info_t* fi = fb_get_info();
+    snprintf(disp_str, sizeof(disp_str), "Display: %ux%u @ %u-bit [%s] (%s)",
+             (unsigned int)fi->width, (unsigned int)fi->height, (unsigned int)fi->bpp,
+             fb_get_aspect_name(fi->width, fi->height), fi->is_vbe ? "VBE" : "BGA");
+    gui_draw_string_win(win, 14, 166, disp_str, GUI_COLOR_DARK_GRAY);
     gui_draw_string_win(win, 14, 184, "Disco: MIGFS Persistente em Disco ATA Primario", GUI_COLOR_DARK_GRAY);
     gui_draw_string_win(win, 14, 202, "Mouse: PS/2 IntelliMouse com Roda de Rolagem", GUI_COLOR_DARK_GRAY);
 
     gui_draw_line_h(win->x + 12, win->y + 224, win->w - 24, GUI_COLOR_LIGHT_GRAY);
     gui_draw_string_win(win, 14, 236, "Arraste a janela ou feche no botao [X]", GUI_COLOR_ACCENT_BLUE);
     gui_draw_string_win(win, 14, 256, "Pressione [ESC] para retornar ao Terminal CLI", GUI_COLOR_DARK_GRAY);
+}
+
+static void render_win_help(gui_window_t* win) {
+    if (!win->is_open) return;
+    gui_draw_window(win);
+
+    // Abas de navegacao da Ajuda
+    gui_draw_button(win->x + 12, win->y + 26, 130, 22, "Guia de Uso", gui_help_page == 0);
+    gui_draw_button(win->x + 150, win->y + 26, 160, 22, "Atalhos & Shell", gui_help_page == 1);
+    gui_draw_line_h(win->x + 12, win->y + 54, win->w - 24, GUI_COLOR_MID_GRAY);
+
+    if (gui_help_page == 0) {
+        gui_draw_string_win(win, 14, 62, "Guia Rapido - migOS v0.6 Classic Desktop", GUI_COLOR_ACCENT_BLUE);
+        gui_draw_string_win(win, 14, 84, "- Barra Superior: migOS, File, Edit, View, Special,", GUI_COLOR_BLACK);
+        gui_draw_string_win(win, 14, 102, "  Help, System Monitor e Relogio CMOS RTC.", GUI_COLOR_BLACK);
+        gui_draw_string_win(win, 14, 124, "- System Monitor: acesse pelo topo para ver CPU,", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 142, "  RAM E820, GPU/PAT WC e perfil de energia.", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 164, "- migOS HD: duplo clique para navegar pastas,", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 182, "  criar arquivos/pastas, mover, copiar e excluir.", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 204, "- TextEdit & Desenho: edite textos/scripts e pinte", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 222, "  com persistencia real no disco MIGFS.", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 244, "- Pokemon (migBoy): emulador Game Boy em janela.", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 268, "Dica: use View -> Arrange Windows para organizar!", GUI_COLOR_TITLE_BLUE);
+    } else {
+        gui_draw_string_win(win, 14, 62, "Atalhos de Teclado & Comandos Uteis", GUI_COLOR_ACCENT_BLUE);
+        gui_draw_string_win(win, 14, 84, "[ESC] ou [Q]   : Retornar ao Terminal Shell", GUI_COLOR_BLACK);
+        gui_draw_string_win(win, 14, 102, "[P] / [B]      : Caneta / Borracha no Desenho", GUI_COLOR_BLACK);
+        gui_draw_string_win(win, 14, 120, "[1] [2] [4] [8]: Espessura do traco no Desenho", GUI_COLOR_BLACK);
+        gui_draw_string_win(win, 14, 138, "[WASD/Z/X/Ent] : Controles do Game Boy (migBoy)", GUI_COLOR_BLACK);
+        gui_draw_line_h(win->x + 12, win->y + 162, win->w - 24, GUI_COLOR_LIGHT_GRAY);
+        gui_draw_string_win(win, 14, 170, "Comandos no Shell CLI:", GUI_COLOR_TITLE_BLUE);
+        gui_draw_string_win(win, 14, 190, "  display / res    : Ajusta resolucao e fonte 1x/2x", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 208, "  hwinfo / gpuinfo : CPU, RAM E820, GPU PAT WC", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 226, "  lsblk / setup    : Discos IDE/SATA e Instalador", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 244, "  top / power      : Monitor CLI e perfil de CPU", GUI_COLOR_DARK_GRAY);
+        gui_draw_string_win(win, 14, 262, "  gui / pokemon    : Desktop Grafico / Game Boy", GUI_COLOR_DARK_GRAY);
+    }
 }
 
 // ============================================================
@@ -1324,15 +1292,15 @@ static void render_win_gameboy(gui_window_t* win) {
     gui_draw_string(win->x + 10, win->y + win->h - 18, "[WASD/Setas] D-Pad [Z] A [X] B [Enter] Start", GUI_COLOR_DARK_GRAY);
 }
 
-// Ponto de entrada do Ambiente Grafico (Mac OS System 7 Classic Desktop)
+// Ponto de entrada do Ambiente Grafico (Mac OS System 7 Classic Desktop Fullscreen)
 void gui_launch_desktop(void) {
-    backbuffer = (uint32_t*)kmalloc(GUI_SCREEN_SIZE);
-    if (!backbuffer) return;
+    if (!gfx_init()) return;
 
-    bga_init();
-    keyboard_set_doom_mode(1);
+    vga_set_mouse_visible(0);
+    keyboard_flush();
+    mouse_flush_events();
 
-    // Configura limites do mouse para 640x480 e centraliza o cursor
+    // Configura limites do mouse para a resolucao dinamica do Framebuffer (ex: 1024x768)
     mouse_set_bounds(0, 0, GUI_WIDTH - 1, GUI_HEIGHT - 1);
     mouse_set_position(GUI_WIDTH / 2, GUI_HEIGHT / 2);
 
@@ -1390,6 +1358,36 @@ void gui_launch_desktop(void) {
         .close_pressed = 0
     };
 
+    // Janela 7: System Monitor (acessivel pelo Cabecalho Superior -> System Monitor)
+    gui_window_t win_sysmon = {
+        .x = (GUI_WIDTH >= 900) ? 515 : 90,
+        .y = 45, .w = 430, .h = 388,
+        .title = "System Monitor - CPU / RAM / GPU",
+        .is_open = 0, .is_dragging = 0,
+        .drag_off_x = 0, .drag_off_y = 0,
+        .close_pressed = 0
+    };
+
+    // Janela 8: Help / Guia do migOS
+    gui_window_t win_help = {
+        .x = (GUI_WIDTH >= 900) ? 520 : 80,
+        .y = 55, .w = 460, .h = 305,
+        .title = "Help - Guia do migOS v0.6",
+        .is_open = 0, .is_dragging = 0,
+        .drag_off_x = 0, .drag_off_y = 0,
+        .close_pressed = 0
+    };
+
+    // Janela 9: Network Manager + Firewall + Privacidade + migShark
+    gui_window_t win_net = {
+        .x = (GUI_WIDTH >= 1150) ? 520 : 12,
+        .y = 40, .w = 620, .h = 435,
+        .title = "Network Security & migShark - eth0",
+        .is_open = 0, .is_dragging = 0,
+        .drag_off_x = 0, .drag_off_y = 0,
+        .close_pressed = 0
+    };
+
     desenho_init_canvas();
 
     if (start_with_desenho) {
@@ -1415,9 +1413,10 @@ void gui_launch_desktop(void) {
 
     while (running) {
         // 1. Processa Teclado
-        int pressed;
-        unsigned char key;
-        while (keyboard_get_doom_key(&pressed, &key)) {
+        key_event_t kev;
+        while (keyboard_poll_event(&kev)) {
+            int pressed = kev.pressed;
+            unsigned char key = kev.key;
             // Se a janela do Game Boy estiver ativa em primeiro plano, direciona inputs para o emulador
             if (z_order[NUM_GUI_WINDOWS - 1] == WIN_ID_GAMEBOY && win_gameboy.is_open) {
                 if (pressed) {
@@ -1586,38 +1585,182 @@ void gui_launch_desktop(void) {
         int click_just_pressed = (mouse.left_button && !prev_left_button);
         uint32_t now = timer_get_ticks();
 
-        // 3. Processamento de Menus Suspensos
+        // 3. Processamento de Menus Suspensos (Todos os 9 botoes do Cabecalho Superior)
         hover_menu_item = -1;
         if (active_menu == 1) { // Menu migOS
-            if (mx >= 4 && mx <= 168 && my >= 21 && my <= 119) {
+            if (mx >= 4 && mx <= 179 && my >= 21 && my <= 155) {
                 hover_menu_item = (my - 23) / 18;
                 if (hover_menu_item < 0) hover_menu_item = 0;
-                if (hover_menu_item > 4) hover_menu_item = 4;
+                if (hover_menu_item > 6) hover_menu_item = 6;
             }
-            if (click_just_pressed) {
-                if (hover_menu_item == 0 || hover_menu_item == 1) {
+            if (click_just_pressed && my > 20) {
+                if (hover_menu_item == 0) {
                     win_about.is_open = 1;
                     win_about.x = 40; win_about.y = 45;
                     bring_window_to_front(WIN_ID_ABOUT);
+                } else if (hover_menu_item == 1) {
+                    win_sysmon.is_open = 1;
+                    bring_window_to_front(WIN_ID_SYSMON);
                 } else if (hover_menu_item == 2) {
+                    win_net.is_open = 1;
+                    bring_window_to_front(WIN_ID_NET);
+                } else if (hover_menu_item == 3) {
+                    win_files.is_open = 1;
+                    bring_window_to_front(WIN_ID_FILES);
+                } else if (hover_menu_item == 4) {
                     win_editor.is_open = 1;
                     bring_window_to_front(WIN_ID_EDITOR);
-                } else if (hover_menu_item == 3) {
+                } else if (hover_menu_item == 5) {
                     win_desenho.is_open = 1;
                     win_desenho.x = 70; win_desenho.y = 45;
                     bring_window_to_front(WIN_ID_DESENHO);
-                } else if (hover_menu_item == 4) {
+                } else if (hover_menu_item == 6) {
                     running = 0;
                 }
+                if (hover_menu_item >= 0) sound_play_sfx(SFX_CLICK);
                 active_menu = 0;
             }
-        } else if (active_menu == 2) { // Menu Special
-            if (mx >= 230 && mx <= 405 && my >= 21 && my <= 137) {
+        } else if (active_menu == 3) { // Menu File
+            if (mx >= 76 && mx <= 251 && my >= 21 && my <= 137) {
                 hover_menu_item = (my - 23) / 18;
                 if (hover_menu_item < 0) hover_menu_item = 0;
                 if (hover_menu_item > 5) hover_menu_item = 5;
             }
-            if (click_just_pressed) {
+            if (click_just_pressed && my > 20) {
+                if (hover_menu_item == 0) { // New Document
+                    gui_edit_buf[0] = '\0';
+                    gui_edit_len = 0;
+                    gui_cursor_pos = 0;
+                    strcpy(gui_edit_filename, "novo.txt");
+                    gui_edit_dirty = 1;
+                    win_editor.is_open = 1;
+                    bring_window_to_front(WIN_ID_EDITOR);
+                } else if (hover_menu_item == 1) { // Open migOS HD
+                    win_files.is_open = 1;
+                    bring_window_to_front(WIN_ID_FILES);
+                } else if (hover_menu_item == 2) { // Open TextEdit
+                    win_editor.is_open = 1;
+                    bring_window_to_front(WIN_ID_EDITOR);
+                } else if (hover_menu_item == 3) { // Open Desenho
+                    win_desenho.is_open = 1;
+                    win_desenho.x = 70; win_desenho.y = 45;
+                    bring_window_to_front(WIN_ID_DESENHO);
+                } else if (hover_menu_item == 4) { // Save Active File
+                    if (win_editor.is_open) gui_save_editor_file();
+                    else if (win_gameboy.is_open) { gameboy_sync_save(); sound_play_sfx(SFX_SUCCESS); }
+                    else { migfs_sync_to_disk(); sound_play_sfx(SFX_SUCCESS); }
+                } else if (hover_menu_item == 5) { // Close Active Window (Z-Order)
+                    for (int zi = NUM_GUI_WINDOWS - 1; zi >= 0; zi--) {
+                        int wid = z_order[zi];
+                        if (wid == WIN_ID_NET && win_net.is_open) { win_net.is_open = 0; break; }
+                        if (wid == WIN_ID_HELP && win_help.is_open) { win_help.is_open = 0; break; }
+                        if (wid == WIN_ID_SYSMON && win_sysmon.is_open) { win_sysmon.is_open = 0; break; }
+                        if (wid == WIN_ID_GAMEBOY && win_gameboy.is_open) { win_gameboy.is_open = 0; gameboy_sync_save(); break; }
+                        if (wid == WIN_ID_SCRIPT_OUT && win_script_out.is_open) { win_script_out.is_open = 0; break; }
+                        if (wid == WIN_ID_DESENHO && win_desenho.is_open) { win_desenho.is_open = 0; break; }
+                        if (wid == WIN_ID_EDITOR && win_editor.is_open) { win_editor.is_open = 0; break; }
+                        if (wid == WIN_ID_FILES && win_files.is_open) { win_files.is_open = 0; break; }
+                        if (wid == WIN_ID_ABOUT && win_about.is_open) { win_about.is_open = 0; break; }
+                    }
+                }
+                if (hover_menu_item >= 0) sound_play_sfx(SFX_CLICK);
+                active_menu = 0;
+            }
+        } else if (active_menu == 5) { // Menu Edit
+            if (mx >= 128 && mx <= 313 && my >= 21 && my <= 119) {
+                hover_menu_item = (my - 23) / 18;
+                if (hover_menu_item < 0) hover_menu_item = 0;
+                if (hover_menu_item > 4) hover_menu_item = 4;
+            }
+            if (click_just_pressed && my > 20) {
+                if (hover_menu_item == 0) { // Insert Date/Time no TextEdit
+                    char dt_ins[48];
+                    rtc_format_datetime(dt_ins, sizeof(dt_ins));
+                    size_t dlen = strlen(dt_ins);
+                    if (gui_edit_len + (int)dlen + 2 < GUI_EDIT_MAX_CHARS) {
+                        for (size_t k = 0; k < dlen; k++) {
+                            for (int i = gui_edit_len; i > gui_cursor_pos; i--) {
+                                gui_edit_buf[i] = gui_edit_buf[i - 1];
+                            }
+                            gui_edit_buf[gui_cursor_pos++] = dt_ins[k];
+                            gui_edit_len++;
+                        }
+                        gui_edit_buf[gui_edit_len] = '\0';
+                        gui_edit_dirty = 1;
+                    }
+                    win_editor.is_open = 1;
+                    bring_window_to_front(WIN_ID_EDITOR);
+                } else if (hover_menu_item == 1) { // Clear Text Buffer
+                    gui_edit_buf[0] = '\0';
+                    gui_edit_len = 0;
+                    gui_cursor_pos = 0;
+                    gui_edit_dirty = 1;
+                    win_editor.is_open = 1;
+                    bring_window_to_front(WIN_ID_EDITOR);
+                } else if (hover_menu_item == 2) { // Clear Paint Canvas
+                    desenho_init_canvas();
+                    win_desenho.is_open = 1;
+                    bring_window_to_front(WIN_ID_DESENHO);
+                } else if (hover_menu_item == 3) { // Pen Tool (Desenho)
+                    desenho_active_tool = DESENHO_TOOL_PEN;
+                    win_desenho.is_open = 1;
+                    bring_window_to_front(WIN_ID_DESENHO);
+                } else if (hover_menu_item == 4) { // Eraser Tool (Desenho)
+                    desenho_active_tool = DESENHO_TOOL_ERASER;
+                    win_desenho.is_open = 1;
+                    bring_window_to_front(WIN_ID_DESENHO);
+                }
+                if (hover_menu_item >= 0) sound_play_sfx(SFX_CLICK);
+                active_menu = 0;
+            }
+        } else if (active_menu == 6) { // Menu View
+            if (mx >= 180 && mx <= 365 && my >= 21 && my <= 119) {
+                hover_menu_item = (my - 23) / 18;
+                if (hover_menu_item < 0) hover_menu_item = 0;
+                if (hover_menu_item > 4) hover_menu_item = 4;
+            }
+            if (click_just_pressed && my > 20) {
+                if (hover_menu_item == 0) { // Arrange Windows (organiza em grade limpa)
+                    win_about.x = 32;  win_about.y = 38;
+                    win_sysmon.x = (GUI_WIDTH >= 1000) ? 510 : 70; win_sysmon.y = 38;
+                    win_files.x = (GUI_WIDTH >= 1450) ? 960 : 60;  win_files.y = 38;
+                    win_editor.x = 32; win_editor.y = (GUI_HEIGHT >= 760) ? 400 : 80;
+                    win_desenho.x = (GUI_WIDTH >= 1050) ? 515 : 85; win_desenho.y = (GUI_HEIGHT >= 780) ? 445 : 70;
+                    win_gameboy.x = (GUI_WIDTH >= 1400) ? 1005 : 120; win_gameboy.y = (GUI_HEIGHT >= 780) ? 430 : 60;
+                    win_help.x = (GUI_WIDTH >= 1450) ? 1005 : 95;  win_help.y = 38;
+                } else if (hover_menu_item == 1) { // Show All Apps
+                    win_about.is_open = 1;  win_about.x = 32;  win_about.y = 38;
+                    win_sysmon.is_open = 1; win_sysmon.x = (GUI_WIDTH >= 1000) ? 510 : 70; win_sysmon.y = 38;
+                    win_files.is_open = 1;  win_files.x = (GUI_WIDTH >= 1450) ? 960 : 60;  win_files.y = 38;
+                    win_editor.is_open = 1; win_editor.x = 32; win_editor.y = (GUI_HEIGHT >= 760) ? 400 : 80;
+                    win_desenho.is_open = 1; win_desenho.x = (GUI_WIDTH >= 1050) ? 515 : 85; win_desenho.y = (GUI_HEIGHT >= 780) ? 445 : 70;
+                } else if (hover_menu_item == 2) { // Close All Windows
+                    if (win_gameboy.is_open) gameboy_sync_save();
+                    win_about.is_open = 0;
+                    win_files.is_open = 0;
+                    win_editor.is_open = 0;
+                    win_script_out.is_open = 0;
+                    win_desenho.is_open = 0;
+                    win_gameboy.is_open = 0;
+                    win_sysmon.is_open = 0;
+                    win_help.is_open = 0;
+                    win_net.is_open = 0;
+                } else if (hover_menu_item == 3) { // Refresh Desktop
+                    gfx_mark_full_dirty();
+                } else if (hover_menu_item == 4) { // Toggle System Monitor
+                    win_sysmon.is_open = !win_sysmon.is_open;
+                    if (win_sysmon.is_open) bring_window_to_front(WIN_ID_SYSMON);
+                }
+                if (hover_menu_item >= 0) sound_play_sfx(SFX_CLICK);
+                active_menu = 0;
+            }
+        } else if (active_menu == 2) { // Menu Special
+            if (mx >= 232 && mx <= 412 && my >= 21 && my <= 155) {
+                hover_menu_item = (my - 23) / 18;
+                if (hover_menu_item < 0) hover_menu_item = 0;
+                if (hover_menu_item > 6) hover_menu_item = 6;
+            }
+            if (click_just_pressed && my > 20) {
                 if (hover_menu_item == 0) { // Text Editor
                     win_editor.is_open = 1;
                     bring_window_to_front(WIN_ID_EDITOR);
@@ -1638,54 +1781,106 @@ void gui_launch_desktop(void) {
                 } else if (hover_menu_item == 3) { // Snake Game
                     vga_clear();
                     snake_game_main();
-                    bga_init();
-                    keyboard_set_doom_mode(1);
+                    keyboard_flush();
                     mouse_set_bounds(0, 0, GUI_WIDTH - 1, GUI_HEIGHT - 1);
+                    gfx_mark_full_dirty();
                     mouse_set_position(GUI_WIDTH / 2, GUI_HEIGHT / 2);
                     active_menu = 0;
                     selected_icon = 0;
                     prev_left_button = 0;
-                } else if (hover_menu_item == 4) { // Restart
+                } else if (hover_menu_item == 4) { // Sync Disk (MIGFS)
+                    migfs_sync_to_disk();
+                    sound_play_sfx(SFX_SUCCESS);
+                } else if (hover_menu_item == 5) { // Restart
                     reboot_system();
-                } else if (hover_menu_item == 5) { // Shut Down
+                } else if (hover_menu_item == 6) { // Shut Down
                     running = 0;
                 }
                 active_menu = 0;
             }
-        } else if (active_menu == 3) { // Menu File
-            if (mx >= 80 && mx <= 240 && my >= 21 && my <= 119) {
+        } else if (active_menu == 7) { // Menu Help
+            if (mx >= 308 && mx <= 503 && my >= 21 && my <= 101) {
                 hover_menu_item = (my - 23) / 18;
+                if (hover_menu_item < 0) hover_menu_item = 0;
+                if (hover_menu_item > 3) hover_menu_item = 3;
+            }
+            if (click_just_pressed && my > 20) {
+                if (hover_menu_item == 0) { // migOS User Guide
+                    gui_help_page = 0;
+                    win_help.is_open = 1;
+                    bring_window_to_front(WIN_ID_HELP);
+                } else if (hover_menu_item == 1) { // Keyboard Shortcuts
+                    gui_help_page = 1;
+                    win_help.is_open = 1;
+                    bring_window_to_front(WIN_ID_HELP);
+                } else if (hover_menu_item == 2) { // Hardware & Display
+                    win_about.is_open = 1;
+                    bring_window_to_front(WIN_ID_ABOUT);
+                } else if (hover_menu_item == 3) { // Open System Monitor
+                    win_sysmon.is_open = 1;
+                    bring_window_to_front(WIN_ID_SYSMON);
+                }
+                if (hover_menu_item >= 0) sound_play_sfx(SFX_CLICK);
+                active_menu = 0;
+            }
+        } else if (active_menu == 8) { // Menu System Monitor (Header)
+            if (mx >= 360 && mx <= 592 && my >= 67 && my <= 165) {
+                hover_menu_item = (my - 67) / 18;
                 if (hover_menu_item < 0) hover_menu_item = 0;
                 if (hover_menu_item > 4) hover_menu_item = 4;
             }
-            if (click_just_pressed) {
-                if (hover_menu_item == 0) { // New Document
-                    gui_edit_buf[0] = '\0';
-                    gui_edit_len = 0;
-                    gui_cursor_pos = 0;
-                    strcpy(gui_edit_filename, "novo.txt");
-                    gui_edit_dirty = 1;
-                    win_editor.is_open = 1;
-                    bring_window_to_front(WIN_ID_EDITOR);
-                } else if (hover_menu_item == 1) { // Open TextEdit
-                    win_editor.is_open = 1;
-                    bring_window_to_front(WIN_ID_EDITOR);
-                } else if (hover_menu_item == 2) { // Open Desenho
-                    win_desenho.is_open = 1;
-                    win_desenho.x = 70; win_desenho.y = 45;
-                    bring_window_to_front(WIN_ID_DESENHO);
-                } else if (hover_menu_item == 3) { // Save File
-                    if (win_editor.is_open) gui_save_editor_file();
-                } else if (hover_menu_item == 4) { // Close Window
-                    if (win_gameboy.is_open && z_order[NUM_GUI_WINDOWS - 1] == WIN_ID_GAMEBOY) {
-                        win_gameboy.is_open = 0;
-                        gameboy_sync_save();
-                    } else if (win_script_out.is_open) win_script_out.is_open = 0;
-                    else if (win_gameboy.is_open) { win_gameboy.is_open = 0; gameboy_sync_save(); }
-                    else if (win_desenho.is_open) win_desenho.is_open = 0;
-                    else if (win_editor.is_open) win_editor.is_open = 0;
-                    else if (win_files.is_open) win_files.is_open = 0;
-                    else if (win_about.is_open) win_about.is_open = 0;
+            if (click_just_pressed && my > 20) {
+                if (hover_menu_item == 0) { // Open Monitor Window
+                    win_sysmon.is_open = 1;
+                    bring_window_to_front(WIN_ID_SYSMON);
+                } else if (hover_menu_item == 1) { // Power: Balanced
+                    cpu_set_power_profile(CPU_POWER_BALANCED);
+                } else if (hover_menu_item == 2) { // Power: Performance
+                    cpu_set_power_profile(CPU_POWER_PERFORMANCE);
+                } else if (hover_menu_item == 3) { // Power: Powersave
+                    cpu_set_power_profile(CPU_POWER_POWERSAVE);
+                } else if (hover_menu_item == 4) { // Hide Monitor Window
+                    win_sysmon.is_open = 0;
+                }
+                if (hover_menu_item >= 0) sound_play_sfx(SFX_CLICK);
+                active_menu = 0;
+            }
+        } else if (active_menu == 9) { // Menu Rede / Seguranca / migShark (Header direito)
+            int nmx = GUI_WIDTH - 265;
+            if (mx >= nmx && mx <= nmx + 260 && my >= 67 && my <= 183) {
+                hover_menu_item = (my - 67) / 18;
+                if (hover_menu_item < 0) hover_menu_item = 0;
+                if (hover_menu_item > 5) hover_menu_item = 5;
+            }
+            if (click_just_pressed && my > 20) {
+                if (hover_menu_item == 0) { // Network Manager (Conexao)
+                    app_net_set_tab(NET_TAB_CONN);
+                    win_net.is_open = 1;
+                    bring_window_to_front(WIN_ID_NET);
+                    sound_play_sfx(SFX_CLICK);
+                } else if (hover_menu_item == 1) { // Firewall (migFW)
+                    app_net_set_tab(NET_TAB_FW);
+                    win_net.is_open = 1;
+                    bring_window_to_front(WIN_ID_NET);
+                    sound_play_sfx(SFX_CLICK);
+                } else if (hover_menu_item == 2) { // Privacidade (migShield)
+                    app_net_set_tab(NET_TAB_PRIV);
+                    win_net.is_open = 1;
+                    bring_window_to_front(WIN_ID_NET);
+                    sound_play_sfx(SFX_CLICK);
+                } else if (hover_menu_item == 3) { // migShark (Pacotes)
+                    app_net_set_tab(NET_TAB_SHARK);
+                    win_net.is_open = 1;
+                    bring_window_to_front(WIN_ID_NET);
+                    sound_play_sfx(SFX_CLICK);
+                } else if (hover_menu_item == 4) { // Test Ping (Gateway)
+                    app_net_set_tab(NET_TAB_CONN);
+                    app_net_run_ping_test();
+                    win_net.is_open = 1;
+                    bring_window_to_front(WIN_ID_NET);
+                } else if (hover_menu_item == 5) { // Disconnect eth0
+                    net_disconnect();
+                    sound_play_sfx(SFX_CLICK);
                 }
                 active_menu = 0;
             }
@@ -1693,17 +1888,28 @@ void gui_launch_desktop(void) {
 
         // Clique na Barra de Menus Superior (Y: 0..20)
         if (click_just_pressed && my <= 20) {
-            if (mx >= 0 && mx <= 75) {
+            if (mx >= 0 && mx <= 74) {
                 active_menu = (active_menu == 1) ? 0 : 1;
-            } else if (mx >= 80 && mx <= 130) {
+            } else if (mx >= 75 && mx <= 126) {
                 active_menu = (active_menu == 3) ? 0 : 3;
-            } else if (mx >= 230 && mx <= 300) {
+            } else if (mx >= 127 && mx <= 178) {
+                active_menu = (active_menu == 5) ? 0 : 5;
+            } else if (mx >= 179 && mx <= 230) {
+                active_menu = (active_menu == 6) ? 0 : 6;
+            } else if (mx >= 231 && mx <= 306) {
                 active_menu = (active_menu == 2) ? 0 : 2;
+            } else if (mx >= 307 && mx <= 358) {
+                active_menu = (active_menu == 7) ? 0 : 7;
+            } else if (mx >= 359 && mx <= 490) {
+                active_menu = (active_menu == 8) ? 0 : 8;
+            } else if (mx >= GUI_WIDTH - 180 && mx <= GUI_WIDTH - 88) {
+                active_menu = (active_menu == 9) ? 0 : 9;
             } else if (mx >= GUI_WIDTH - 85 && mx <= GUI_WIDTH - 2) {
                 active_menu = (active_menu == 4) ? 0 : 4;
             } else {
                 active_menu = 0;
             }
+            if (active_menu != 0) sound_play_sfx(SFX_CLICK);
         } else if (click_just_pressed && my > 20 && active_menu != 0 && hover_menu_item == -1) {
             active_menu = 0;
         }
@@ -1730,7 +1936,67 @@ void gui_launch_desktop(void) {
                 for (int zi = NUM_GUI_WINDOWS - 1; zi >= 0; zi--) {
                     int wid = z_order[zi];
 
-                    if (wid == WIN_ID_SCRIPT_OUT && win_script_out.is_open) {
+                    if (wid == WIN_ID_NET && win_net.is_open) {
+                        if (mx >= win_net.x && mx <= win_net.x + win_net.w &&
+                            my >= win_net.y && my <= win_net.y + win_net.h) {
+                            bring_window_to_front(WIN_ID_NET);
+                            click_handled = 1;
+                            if (mx >= win_net.x + 4 && mx <= win_net.x + 19 &&
+                                my >= win_net.y + 3 && my <= win_net.y + 18) {
+                                win_net.close_pressed = 1;
+                                close_box_tracking = WIN_ID_NET;
+                            } else if (my <= win_net.y + 20) {
+                                win_net.is_dragging = 1;
+                                win_net.drag_off_x = mx - win_net.x;
+                                win_net.drag_off_y = my - win_net.y;
+                            } else {
+                                app_net_handle_click(&win_net, mx, my);
+                            }
+                            break;
+                        }
+                    } else if (wid == WIN_ID_HELP && win_help.is_open) {
+                        if (mx >= win_help.x && mx <= win_help.x + win_help.w &&
+                            my >= win_help.y && my <= win_help.y + win_help.h) {
+                            bring_window_to_front(WIN_ID_HELP);
+                            click_handled = 1;
+                            if (mx >= win_help.x + 4 && mx <= win_help.x + 19 &&
+                                my >= win_help.y + 3 && my <= win_help.y + 18) {
+                                win_help.close_pressed = 1;
+                                close_box_tracking = WIN_ID_HELP;
+                            } else if (my <= win_help.y + 20) {
+                                win_help.is_dragging = 1;
+                                win_help.drag_off_x = mx - win_help.x;
+                                win_help.drag_off_y = my - win_help.y;
+                            } else if (my >= win_help.y + 26 && my <= win_help.y + 48) {
+                                if (mx >= win_help.x + 12 && mx <= win_help.x + 142) {
+                                    gui_help_page = 0;
+                                    sound_play_sfx(SFX_CLICK);
+                                } else if (mx >= win_help.x + 150 && mx <= win_help.x + 310) {
+                                    gui_help_page = 1;
+                                    sound_play_sfx(SFX_CLICK);
+                                }
+                            }
+                            break;
+                        }
+                    } else if (wid == WIN_ID_SYSMON && win_sysmon.is_open) {
+                        if (mx >= win_sysmon.x && mx <= win_sysmon.x + win_sysmon.w &&
+                            my >= win_sysmon.y && my <= win_sysmon.y + win_sysmon.h) {
+                            bring_window_to_front(WIN_ID_SYSMON);
+                            click_handled = 1;
+                            if (mx >= win_sysmon.x + 4 && mx <= win_sysmon.x + 19 &&
+                                my >= win_sysmon.y + 3 && my <= win_sysmon.y + 18) {
+                                close_box_tracking = WIN_ID_SYSMON;
+                                win_sysmon.close_pressed = 1;
+                            } else if (my <= win_sysmon.y + 20) {
+                                win_sysmon.is_dragging = 1;
+                                win_sysmon.drag_off_x = mx - win_sysmon.x;
+                                win_sysmon.drag_off_y = my - win_sysmon.y;
+                            } else {
+                                app_sysmon_handle_click(&win_sysmon, mx, my);
+                            }
+                            break;
+                        }
+                    } else if (wid == WIN_ID_SCRIPT_OUT && win_script_out.is_open) {
                         if (mx >= win_script_out.x && mx <= win_script_out.x + win_script_out.w &&
                             my >= win_script_out.y && my <= win_script_out.y + win_script_out.h) {
                             
@@ -2119,6 +2385,9 @@ void gui_launch_desktop(void) {
                 else if (close_box_tracking == WIN_ID_SCRIPT_OUT) tw = &win_script_out;
                 else if (close_box_tracking == WIN_ID_DESENHO) tw = &win_desenho;
                 else if (close_box_tracking == WIN_ID_GAMEBOY) tw = &win_gameboy;
+                else if (close_box_tracking == WIN_ID_SYSMON) tw = &win_sysmon;
+                else if (close_box_tracking == WIN_ID_HELP) tw = &win_help;
+                else if (close_box_tracking == WIN_ID_NET) tw = &win_net;
 
                 if (tw && tw->is_open) {
                     int in_box = (mx >= tw->x + 4 && mx <= tw->x + 19 && my >= tw->y + 3 && my <= tw->y + 18);
@@ -2136,6 +2405,9 @@ void gui_launch_desktop(void) {
                     else if (close_box_tracking == WIN_ID_SCRIPT_OUT) tw = &win_script_out;
                     else if (close_box_tracking == WIN_ID_DESENHO) tw = &win_desenho;
                     else if (close_box_tracking == WIN_ID_GAMEBOY) tw = &win_gameboy;
+                    else if (close_box_tracking == WIN_ID_SYSMON) tw = &win_sysmon;
+                    else if (close_box_tracking == WIN_ID_HELP) tw = &win_help;
+                    else if (close_box_tracking == WIN_ID_NET) tw = &win_net;
 
                     if (tw && tw->is_open && tw->close_pressed) {
                         tw->is_open = 0;
@@ -2153,6 +2425,9 @@ void gui_launch_desktop(void) {
                 win_script_out.is_dragging = 0;
                 win_desenho.is_dragging = 0;
                 win_gameboy.is_dragging = 0;
+                win_sysmon.is_dragging = 0;
+                win_help.is_dragging = 0;
+                win_net.is_dragging = 0;
                 desenho_is_drawing = 0;
                 desenho_last_x = -1;
                 desenho_last_y = -1;
@@ -2200,6 +2475,27 @@ void gui_launch_desktop(void) {
                 if (win_gameboy.y < 22) win_gameboy.y = 22;
             }
 
+            if (win_sysmon.is_dragging) {
+                win_sysmon.x = mx - win_sysmon.drag_off_x;
+                win_sysmon.y = my - win_sysmon.drag_off_y;
+                if (win_sysmon.x < 4) win_sysmon.x = 4;
+                if (win_sysmon.y < 22) win_sysmon.y = 22;
+            }
+
+            if (win_help.is_dragging) {
+                win_help.x = mx - win_help.drag_off_x;
+                win_help.y = my - win_help.drag_off_y;
+                if (win_help.x < 4) win_help.x = 4;
+                if (win_help.y < 22) win_help.y = 22;
+            }
+
+            if (win_net.is_dragging) {
+                win_net.x = mx - win_net.drag_off_x;
+                win_net.y = my - win_net.drag_off_y;
+                if (win_net.x < 4) win_net.x = 4;
+                if (win_net.y < 22) win_net.y = 22;
+            }
+
             // Traco continuo no Canvas de Desenho enquanto o botao do mouse estiver pressionado
             if (mouse.left_button && desenho_is_drawing && win_desenho.is_open) {
                 int cx = mx - (win_desenho.x + 112);
@@ -2219,40 +2515,24 @@ void gui_launch_desktop(void) {
                 desenho_last_y = cy;
             }
 
-            // 5. Processamento de Icones do Desktop (apenas se o clique nao foi absorvido por nenhuma janela)
+            // 5. Processamento de Icones do Desktop (alinhados dinamicamente a borda direita)
             if (click_just_pressed && !click_handled &&
                 !win_about.is_dragging && !win_files.is_dragging && !win_editor.is_dragging && !win_script_out.is_dragging &&
-                !win_desenho.is_dragging && !win_gameboy.is_dragging && !desenho_is_drawing) {
-                
+                !win_desenho.is_dragging && !win_gameboy.is_dragging && !win_sysmon.is_dragging && !win_help.is_dragging && !win_net.is_dragging && !desenho_is_drawing) {
+
+                int icon_min_x = GUI_WIDTH - 80;
+                int icon_max_x = GUI_WIDTH - 6;
+                int trash_y    = GUI_HEIGHT - 84;
                 int clicked_icon = 0;
 
-                // Icone 1: migOS HD (x: 560..630, y: 24..72)
-                if (mx >= 560 && mx <= 630 && my >= 24 && my <= 72) {
-                    clicked_icon = 1;
-                }
-                // Icone 2: TextEdit (x: 560..630, y: 80..128)
-                else if (mx >= 560 && mx <= 630 && my >= 80 && my <= 128) {
-                    clicked_icon = 2;
-                }
-                // Icone 3: Desenho.app (x: 560..630, y: 136..184)
-                else if (mx >= 560 && mx <= 630 && my >= 136 && my <= 184) {
-                    clicked_icon = 3;
-                }
-                // Icone 4: Pokemon.app (x: 560..630, y: 192..240)
-                else if (mx >= 560 && mx <= 630 && my >= 192 && my <= 240) {
-                    clicked_icon = 4;
-                }
-                // Icone 5: Snake (x: 560..630, y: 248..296)
-                else if (mx >= 560 && mx <= 630 && my >= 248 && my <= 296) {
-                    clicked_icon = 5;
-                }
-                // Icone 6: Terminal.app (x: 560..630, y: 304..352)
-                else if (mx >= 560 && mx <= 630 && my >= 304 && my <= 352) {
-                    clicked_icon = 6;
-                }
-                // Icone 7: Trash (x: 560..630, y: 390..446)
-                else if (mx >= 560 && mx <= 630 && my >= 390 && my <= 446) {
-                    clicked_icon = 7;
+                if (mx >= icon_min_x && mx <= icon_max_x) {
+                    if (my >= 24 && my <= 72) clicked_icon = 1;
+                    else if (my >= 80 && my <= 128) clicked_icon = 2;
+                    else if (my >= 136 && my <= 184) clicked_icon = 3;
+                    else if (my >= 192 && my <= 240) clicked_icon = 4;
+                    else if (my >= 248 && my <= 296) clicked_icon = 5;
+                    else if (my >= 304 && my <= 352) clicked_icon = 6;
+                    else if (my >= trash_y - 6 && my <= trash_y + 50) clicked_icon = 7;
                 }
 
                 if (clicked_icon != 0) {
@@ -2286,9 +2566,9 @@ void gui_launch_desktop(void) {
                         } else if (clicked_icon == 5) {
                             vga_clear();
                             snake_game_main();
-                            bga_init();
-                            keyboard_set_doom_mode(1);
+                            keyboard_flush();
                             mouse_set_bounds(0, 0, GUI_WIDTH - 1, GUI_HEIGHT - 1);
+                            gfx_mark_full_dirty();
                             mouse_set_position(GUI_WIDTH / 2, GUI_HEIGHT / 2);
                             active_menu = 0;
                             selected_icon = 0;
@@ -2313,68 +2593,71 @@ void gui_launch_desktop(void) {
         // 6. RENDERIZACAO COMPLETA NO BACKBUFFER 640x480
         draw_desktop_background();
 
-        // Renderiza Icones no Desktop
+        // Renderiza Icones no Desktop (dinamicamente ancorados a borda direita)
+        int ix = GUI_WIDTH - 60;
+        int trash_y = GUI_HEIGHT - 84;
+
         // Icone 1: migOS HD
-        draw_icon_24x18(580, 28, icon_hd_24x18);
+        draw_icon_24x18(ix, 28, icon_hd_24x18);
         if (selected_icon == 1) {
-            gui_draw_rect_fill(562, 50, 60, 18, GUI_COLOR_BLACK);
-            gui_draw_string(566, 52, "migOS HD", GUI_COLOR_WHITE);
+            gui_draw_rect_fill(ix - 18, 50, 60, 18, GUI_COLOR_BLACK);
+            gui_draw_string(ix - 14, 52, "migOS HD", GUI_COLOR_WHITE);
         } else {
-            gui_draw_string(566, 52, "migOS HD", GUI_COLOR_BLACK);
+            gui_draw_string(ix - 14, 52, "migOS HD", GUI_COLOR_BLACK);
         }
 
         // Icone 2: TextEdit.app
-        draw_icon_24x18(580, 84, icon_edit_24x18);
+        draw_icon_24x18(ix, 84, icon_edit_24x18);
         if (selected_icon == 2) {
-            gui_draw_rect_fill(560, 106, 64, 18, GUI_COLOR_BLACK);
-            gui_draw_string(564, 108, "TextEdit", GUI_COLOR_WHITE);
+            gui_draw_rect_fill(ix - 20, 106, 64, 18, GUI_COLOR_BLACK);
+            gui_draw_string(ix - 16, 108, "TextEdit", GUI_COLOR_WHITE);
         } else {
-            gui_draw_string(564, 108, "TextEdit", GUI_COLOR_BLACK);
+            gui_draw_string(ix - 16, 108, "TextEdit", GUI_COLOR_BLACK);
         }
 
         // Icone 3: Desenho.app
-        draw_icon_desenho_24x18(580, 140, icon_desenho_24x18);
+        draw_icon_desenho_24x18(ix, 140, icon_desenho_24x18);
         if (selected_icon == 3) {
-            gui_draw_rect_fill(564, 162, 58, 18, GUI_COLOR_BLACK);
-            gui_draw_string(568, 164, "Desenho", GUI_COLOR_WHITE);
+            gui_draw_rect_fill(ix - 16, 162, 58, 18, GUI_COLOR_BLACK);
+            gui_draw_string(ix - 12, 164, "Desenho", GUI_COLOR_WHITE);
         } else {
-            gui_draw_string(568, 164, "Desenho", GUI_COLOR_BLACK);
+            gui_draw_string(ix - 12, 164, "Desenho", GUI_COLOR_BLACK);
         }
 
         // Icone 4: Pokemon.app
-        draw_icon_24x18(580, 196, icon_pokemon_24x18);
+        draw_icon_24x18(ix, 196, icon_pokemon_24x18);
         if (selected_icon == 4) {
-            gui_draw_rect_fill(560, 218, 64, 18, GUI_COLOR_BLACK);
-            gui_draw_string(564, 220, "Pokemon", GUI_COLOR_WHITE);
+            gui_draw_rect_fill(ix - 20, 218, 64, 18, GUI_COLOR_BLACK);
+            gui_draw_string(ix - 16, 220, "Pokemon", GUI_COLOR_WHITE);
         } else {
-            gui_draw_string(564, 220, "Pokemon", GUI_COLOR_BLACK);
+            gui_draw_string(ix - 16, 220, "Pokemon", GUI_COLOR_BLACK);
         }
 
         // Icone 5: Snake.app
-        draw_icon_24x18(580, 252, icon_snake_24x18);
+        draw_icon_24x18(ix, 252, icon_snake_24x18);
         if (selected_icon == 5) {
-            gui_draw_rect_fill(564, 274, 56, 18, GUI_COLOR_BLACK);
-            gui_draw_string(568, 276, "Snake", GUI_COLOR_WHITE);
+            gui_draw_rect_fill(ix - 16, 274, 56, 18, GUI_COLOR_BLACK);
+            gui_draw_string(ix - 12, 276, "Snake", GUI_COLOR_WHITE);
         } else {
-            gui_draw_string(568, 276, "Snake", GUI_COLOR_BLACK);
+            gui_draw_string(ix - 12, 276, "Snake", GUI_COLOR_BLACK);
         }
 
         // Icone 6: Terminal.app
-        draw_icon_24x18(580, 308, icon_term_24x18);
+        draw_icon_24x18(ix, 308, icon_term_24x18);
         if (selected_icon == 6) {
-            gui_draw_rect_fill(558, 330, 68, 18, GUI_COLOR_BLACK);
-            gui_draw_string(562, 332, "Terminal", GUI_COLOR_WHITE);
+            gui_draw_rect_fill(ix - 22, 330, 68, 18, GUI_COLOR_BLACK);
+            gui_draw_string(ix - 18, 332, "Terminal", GUI_COLOR_WHITE);
         } else {
-            gui_draw_string(562, 332, "Terminal", GUI_COLOR_BLACK);
+            gui_draw_string(ix - 18, 332, "Terminal", GUI_COLOR_BLACK);
         }
 
         // Icone 7: Trash
-        draw_icon_trash_20x22(582, 396, icon_trash_20x22);
+        draw_icon_trash_20x22(ix + 2, trash_y, icon_trash_20x22);
         if (selected_icon == 7) {
-            gui_draw_rect_fill(566, 422, 52, 18, GUI_COLOR_BLACK);
-            gui_draw_string(570, 424, "Trash", GUI_COLOR_WHITE);
+            gui_draw_rect_fill(ix - 14, trash_y + 26, 52, 18, GUI_COLOR_BLACK);
+            gui_draw_string(ix - 10, trash_y + 28, "Trash", GUI_COLOR_WHITE);
         } else {
-            gui_draw_string(570, 424, "Trash", GUI_COLOR_BLACK);
+            gui_draw_string(ix - 10, trash_y + 28, "Trash", GUI_COLOR_BLACK);
         }
 
         // Executa 1 frame da CPU e PPU do Game Boy se a janela estiver aberta
@@ -2384,6 +2667,10 @@ void gui_launch_desktop(void) {
         if (gb_saved_feedback_timer > 0) {
             gb_saved_feedback_timer--;
         }
+
+        // Atualiza amostragem do System Monitor e polling da placa de rede (ARP/ICMP)
+        app_sysmon_sample();
+        net_poll();
 
         // Renderiza Janelas na ordem do Z-Order (do fundo para a frente)
         for (int zi = 0; zi < NUM_GUI_WINDOWS; zi++) {
@@ -2400,6 +2687,18 @@ void gui_launch_desktop(void) {
                 render_win_desenho(&win_desenho);
             } else if (wid == WIN_ID_GAMEBOY) {
                 render_win_gameboy(&win_gameboy);
+            } else if (wid == WIN_ID_SYSMON) {
+                if (win_sysmon.is_open) {
+                    gui_draw_window(&win_sysmon);
+                    app_sysmon_render(&win_sysmon);
+                }
+            } else if (wid == WIN_ID_HELP) {
+                render_win_help(&win_help);
+            } else if (wid == WIN_ID_NET) {
+                if (win_net.is_open) {
+                    gui_draw_window(&win_net);
+                    app_net_render(&win_net);
+                }
             }
         }
 
@@ -2419,17 +2718,18 @@ void gui_launch_desktop(void) {
         // Renderiza Cursor do Mouse
         draw_mouse_cursor(mx, my);
 
-        // Envia o frame concluido para o Framebuffer Linear de Hardware (LFB)
-        bga_blit(backbuffer);
+        // Envia para o Framebuffer Linear via SSE2 + PAT Write-Combining (Dirty Rects)
+        gfx_mark_full_dirty();
+        gfx_present();
 
         sleep(10);
     }
 
     // Limpeza e restauracao limpa do Terminal CLI
     gameboy_gui_cleanup();
-    keyboard_set_doom_mode(0);
-    kfree(backbuffer);
-    backbuffer = NULL;
+    keyboard_flush();
+    mouse_flush_events();
+    gfx_shutdown();
     if (desenho_canvas) {
         kfree(desenho_canvas);
         desenho_canvas = NULL;

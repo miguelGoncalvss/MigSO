@@ -1,0 +1,267 @@
+================================================================================
+  migOS v0.6 - REGISTRO COMPLETO DE EVOLUCAO ARQUITETURAL E INSTALADOR
+  Data: 08/12/2026
+  Diretorio: docs/evolucao_v06_e_instalador.txt
+================================================================================
+
+1. VISAO GERAL E OBJETIVO
+--------------------------------------------------------------------------------
+Apos a conclusao da apresentacao academica inicial, o migOS passou por uma
+reestruturacao profunda (versao v0.6) com foco em rodar diretamente em
+computadores e notebooks reais antigos (fabricados ate ~2015), entregando:
+  - Controle completo de memoria (ate 4 GB via BIOS E820), CPU e GPU;
+  - Alto desempenho grafico (VESA VBE 1024x768x32 + PAT Write-Combining +
+    Dirty Rects na GUI);
+  - Suporte nativo a mouse e touchpad de notebook (inclusive dentro do Shell);
+  - Instalador grafico nativo estilo Windows ("migOS Setup") para instalar o
+    sistema em HDs/SSDs IDE ou SATA AHCI;
+  - Utilitario grafico no Windows para gravar o migOS em pendrive USB bootavel.
+
+Observacao: Os arquivos do port de DOOM (kernel/doom/, include/doom/ e
+DOOM1.WAD) foram apenas retirados do build por enquanto, mantidos intactos no
+disco sem remocao.
+
+
+2. FASE 1 - ESTABILIZACAO E FUNDACOES DO KERNEL
+--------------------------------------------------------------------------------
+Melhorias estruturais aplicadas no nucleo x86 32-bit:
+  - PMM (Physical Memory Manager - kernel/memory/pmm.c):
+      Corrigido controle de frames fisicos, protecao de regioes reservadas e
+      migracao para mapa real de memoria via BIOS INT 15h E820 (ate 4 GB).
+  - VMM (Virtual Memory Manager - kernel/memory/vmm.c):
+      Suporte a vmm_ioremap() para mapeamento seguro de MMIO (framebuffer da
+      GPU, registradores PCI/AHCI) com controle de flags de cache (PAT WC).
+  - KHeap (kernel/memory/kheap.c):
+      Alocador aprimorado com politica next-fit, coalescencia de blocos e
+      estabilidade sob alocacoes intensivas da GUI e buffers de disco.
+  - Tarefas e Escalonador (kernel/task/task.c):
+      Melhorias no gerenciamento de tarefas, prioridades (comando nice),
+      estatisticas de tempo de CPU e tarefa idle para calculo de uso real de CPU.
+  - Syscalls e Sincronizacao (kernel/syscall/syscall.c, spinlocks/CLI-STI):
+      Revisao da tabela de syscalls e protecao de secoes criticas em drivers.
+  - Serial Debug (kernel/drivers/serial/serial.c):
+      Log serial confiavel via COM1 para diagnostico em hardware real e QEMU.
+
+
+3. FASE 2 - INPUT DESACOPLADO, TOUCHPAD DE NOTEBOOK E MOUSE NO SHELL
+--------------------------------------------------------------------------------
+  - Drivers PS/2 desacoplados:
+      kernel/drivers/keyboard/keyboard.c e kernel/drivers/mouse/mouse.c
+      separados e sincronizados sem perda de pacotes ou travamentos na porta 0x64.
+  - Deteccao de Touchpad de Notebook (Synaptics / ALPS):
+      Reconhecimento automatico do touchpad integrado de notebooks, permitindo
+      uso fluido como mouse (movimento, cliques, tap-to-click e scroll).
+  - Mouse e Touchpad dentro do Shell:
+      Cursor interativo, clique e rolagem integrados tambem no ambiente de
+      terminal (Shell), nao apenas na interface grafica.
+
+
+4. FASES 3 E 4 - ARQUITETURA PARA HARDWARE REAL PRE-2015
+--------------------------------------------------------------------------------
+  4.1. Bootloader em Dois Estagios (boot/boot.asm + boot/stage2.asm)
+      - Stage 1 (MBR - 512 bytes, LBA 0): carrega o Stage 2 do disco.
+      - Stage 2 (4 KB, LBAs 1..8):
+          * Consulta o mapa de memoria fisica via BIOS INT 15h AX=E820h;
+          * Configura modo grafico linear VESA VBE (1024x768x32 BPP) com
+            fallback seguro;
+          * Ativa linha A20, entra em Modo Protegido 32-bit e carrega o kernel
+            diretamente no endereco fisico de 1 MB (0x100000), eliminando o
+            gargalo de memoria baixa (640 KB).
+          * Entrega a estrutura boot_info ao kernel (E820 + dados VBE).
+
+  4.2. Barramento PCI e Controle de GPU
+      - kernel/drivers/pci/pci.c: varredura completa do barramento PCI
+        (Vendor ID, Device ID, Class/Subclass, BARs, IRQ) + comando lspci.
+      - kernel/drivers/video/gpu.c e fb.c:
+          * Identificacao de controladoras graficas (Intel, AMD/ATI, NVIDIA,
+            Bochs/QEMU, VESA generico);
+          * Configuracao de PAT (Page Attribute Table) em modo Write-Combining
+            (WC) sobre o framebuffer linear, acelerando drasticamente o desenho
+            em hardware real;
+          * Deteccao e reporte via comando gpuinfo.
+
+  4.3. Telemetria e Controle Avancado de CPU
+      - kernel/arch/i386/cpu.c:
+          * CPUID completo (fabricante, modelo, familia, stepping, flags);
+          * Ativacao de SSE / SSE2 quando suportado pelo processador;
+          * Medicao de frequencia via RDTSC calibrado pelo PIT;
+          * Leitura de temperatura digital via MSR em CPUs Intel antigas
+            (IA32_THERM_STATUS / MSR_TEMPERATURE_TARGET);
+          * Medicao de percentual de uso de CPU baseado em ciclos idle;
+          * Perfis de energia (balanced, performance, powersave) com HLT/idle.
+
+  4.4. VFS, Shell Modular e GUI Otimizada
+      - kernel/fs/vfs.c: camada de abstracao de sistema de arquivos (VFS).
+      - shell/ (shell.c, readline.c, cmd_hw.c, shell_internal.h):
+          * Shell modular com historico, edicao de linha, autocomplete e novos
+            comandos de hardware e sistema:
+              hwinfo, cpuinfo, gpuinfo, lspci, e820, ahci, top, nice, power,
+              lsblk, disks, setup, install.
+      - kernel/gui/ (gui.c, gfx.c, apps/app_sysmon.c):
+          * Renderizacao otimizada com Dirty Rectangles (redesenhando apenas
+            regioes alteradas da tela);
+          * Aplicativo nativo "System Monitor" exibindo uso de CPU, memoria
+            E820, temperatura, GPU/PAT e processos em tempo real.
+      - Tela Cheia no QEMU:
+          * Tanto o Shell quanto a GUI iniciam em fullscreen por padrao via
+            build.ps1 (com opcao -Windowed caso queira janela).
+
+
+5. FASE 5 - INSTALADOR ESTILO WINDOWS ("migOS Setup") E GRAVADOR USB
+--------------------------------------------------------------------------------
+Antes de gravar o migOS em midia fisica, foi construido um fluxo completo de
+instalacao disco-a-disco semelhante ao instalador do Windows.
+
+  5.1. Driver ATA Multi-Drive + ATA IDENTIFY
+      - Arquivos: include/drivers/ata.h, kernel/drivers/disk/ata.c
+      - Detecta ate 4 drives IDE (Primary/Secondary, Master/Slave);
+      - Executa comando 0xEC (ATA IDENTIFY) para ler nome real do modelo e
+        capacidade total em setores (LBA28);
+      - Expoe ata_drive_read_sectors(), ata_drive_write_sectors() e
+        ata_drive_flush() com suporte a transferencia multi-setor.
+
+  5.2. Driver SATA AHCI com Leitura/Escrita Real via DMA
+      - Arquivos: include/drivers/ahci.h, kernel/drivers/disk/ahci.c
+      - Localiza controladora AHCI via PCI (Class 0x01, Subclass 0x06);
+      - Aloca estruturas alinhadas a 4 KB por porta SATA (CLB, FIS, CMDTBL) e
+        bounce buffer DMA de 4 KB;
+      - Executa ATA IDENTIFY (0xEC), leitura DMA EXT (0x25) e escrita DMA EXT
+        (0x35), permitindo instalar o migOS em HDs/SSDs SATA reais.
+
+  5.3. Camada Unificada de Discos (disk.h / disk.c)
+      - Arquivos: include/drivers/disk.h, kernel/drivers/disk/disk.c
+      - Unifica drives IDE e SATA AHCI na estrutura disk_device_t;
+      - Identifica automaticamente a midia de boot (assinatura MBR 0x55 0xAA +
+        MIGFS_MAGIC no superbloco);
+      - Expoe disk_read(), disk_write(), disk_flush() e disk_print_all()
+        (usado pelos comandos lsblk / disks no Shell).
+
+  5.4. Configuracao Persistente (/system.cfg) e Flags do MIGFS
+      - Arquivos: include/kernel/sysconfig.h, kernel/sysconfig.c,
+                  include/fs/migfs.h, kernel/fs/migfs.c
+      - /system.cfg armazena de forma persistente no disco:
+          * USERNAME (usuario padrao)
+          * HOSTNAME (nome do computador)
+          * BOOT_MODE (shell ou gui)
+          * POWER_PROFILE (balanced, performance ou powersave)
+          * INSTALLED (flag de instalacao concluida)
+      - Flags no Superbloco MIGFS:
+          * MIGFS_SB_FLAG_INSTALL_MEDIA (0x01): indica pendrive/midia de
+            instalacao -> abre o migOS Setup automaticamente no boot.
+          * MIGFS_SB_FLAG_INSTALLED (0x02): indica sistema ja instalado no HD ->
+            pula o instalador e inicia direto no Shell ou Desktop configurado.
+      - Nova funcao migfs_sync_to_disk_device(disk_id, sb_flags) que grava todo
+        o sistema de arquivos no disco destino usando escritas multi-setor.
+
+  5.5. Wizard Grafico Fullscreen "migOS Setup"
+      - Arquivos: include/installer/setup.h, kernel/installer/setup.c
+      - Interface grafica fullscreen (1024x768 centralizada dinamicamente) com
+        suporte completo a mouse, touchpad e teclado, dividida em 6 telas:
+          1) Boas-vindas:
+               - Instalar migOS no Disco
+               - Testar Live (Desktop)
+               - Testar Live (Shell)
+          2) Verificacao de Hardware:
+               - Exibe CPU, RAM detectada (E820), GPU/VBE/PAT WC, TouchPad/Mouse
+                 e todos os discos IDE/SATA encontrados.
+          3) Selecao de Disco Destino:
+               - Lista os discos disponiveis, pre-seleciona automaticamente um
+                 disco que nao seja a midia de boot e exige marcacao de checkbox
+                 de confirmacao antes de sobrescrever os dados.
+          4) Personalizacao:
+               - Campos interativos para Usuario, Hostname, Ambiente de Boot
+                 Padrao (Shell ou Desktop GUI) e Perfil de Energia da CPU.
+          5) Instalacao Real com Barra de Progresso ao Vivo:
+               - Copia Stage 1 MBR + Stage 2 (LBAs 0..8) da midia para o disco;
+               - Copia o Kernel (LBAs 9..968) em blocos de 32 setores;
+               - Gera e grava /system.cfg no sistema de arquivos;
+               - Formata/sincroniza o MIGFS no disco destino com a flag
+                 MIGFS_SB_FLAG_INSTALLED;
+               - Executa flush de cache do disco e releitura de verificacao
+                 (assinatura MBR 0x55AA + superbloco MIGFS valido).
+          6) Concluido:
+               - Botoes "Reiniciar Agora" e "Continuar no Shell".
+      - Tambem disponivel via linha de comando no Shell:
+          * setup                             (abre o wizard grafico)
+          * install <disk_id> [user] [host]   (instalacao direta via terminal)
+          * lsblk / disks                     (lista todos os discos IDE/SATA)
+
+  5.6. Integracao com Kernel e Shell
+      - kernel/kernel.c:
+          * Inicializa disk_init() e sysconfig_load();
+          * Se migfs_is_install_media() for verdadeiro, abre o migOS Setup
+            automaticamente;
+          * Se for sistema instalado, respeita sysconfig_get()->boot_to_gui
+            para abrir o Desktop ou o Shell direto.
+      - shell/shell.c, shell/cmd_hw.c, shell/readline.c:
+          * Prompt, comando whoami e comando hostname agora refletem os dados
+            persistidos em /system.cfg (ex: pc2012:/>).
+
+  5.7. Gravador de Pendrive USB no Windows (create_usb.ps1)
+      - Arquivo: create_usb.ps1
+      - Aplicativo Windows Forms com auto-elevacao para Administrador (UAC);
+      - Filtra EXCLUSIVAMENTE discos USB removiveis (nunca exibe o HD/SSD
+        interno do Windows, prevenindo acidentes);
+      - Limpa particoes existentes do pendrive selecionado e grava migOS.img
+        em modo raw setor a setor via Win32 CreateFile (\\.\PhysicalDriveN)
+        com barra de progresso em tempo real.
+
+
+6. LAYOUT DE DISCO DO migOS v0.6
+--------------------------------------------------------------------------------
+  - LBA 0          (1 setor / 512 B)     : Bootloader Stage 1 (MBR + 0x55AA)
+  - LBA 1 .. 8     (8 setores / 4 KB)    : Bootloader Stage 2 (E820 + VBE)
+  - LBA 9 .. 968   (960 setores / 480 KB): Imagem binaria do Kernel (@1 MB)
+  - LBA 1025       (1 setor / 512 B)     : Superbloco MIGFS (magic 0x4D494746 +
+                                           flags INSTALL_MEDIA / INSTALLED)
+  - LBA 1026..1034 (9 setores)           : Tabela de arquivos MIGFS (64 entradas)
+  - LBA 1035+      (restante do disco)   : Blocos de dados dos arquivos
+
+
+7. VALIDACAO E TESTES REALIZADOS
+--------------------------------------------------------------------------------
+  7.1. Compilacao Completa (build.ps1 -NoRun -Rebuild)
+      - 43/43 modulos C + 5 arquivos Assembly compilados e linkados;
+      - 0 erros e 0 warnings;
+      - Tamanho final do kernel: 231.508 bytes (limite de 491.520 bytes).
+
+  7.2. Teste End-to-End de Instalacao Disco-a-Disco no QEMU
+      - Etapa A (Midia de Instalacao + HD Destino Vazio):
+          * QEMU iniciado com migOS.img (Disco 0, 16 MB) e hd destino vazio
+            (Disco 1, 32 MB);
+          * Boot detectou midia de instalacao e abriu o migOS Setup
+            automaticamente;
+          * Executada instalacao completa no Disco 1 para "miguel@pc2012";
+          * Bootloader, Kernel, /system.cfg e MIGFS gravados e verificados
+            (assinatura MBR 0x55AA + superbloco OK).
+      - Etapa B (Boot Independente somente pelo HD Instalado):
+          * Removida completamente a midia migOS.img;
+          * QEMU iniciado somente com o HD destino de 32 MB;
+          * Boot passou por Stage 1 -> Stage 2 (E820 127 MB RAM, VBE
+            1024x768x32, PAT WC, SSE2);
+          * Kernel detectou sistema instalado, pulou o Setup automaticamente e
+            iniciou com prompt "pc2012:/>";
+          * whoami retornou "miguel (root / kernel space)", hostname retornou
+            "pc2012" e lsblk listou o HD de 32 MB como [BOOT / MIGFS].
+
+
+8. COMANDOS UTEIS DO PROJETO
+--------------------------------------------------------------------------------
+  - Compilar e testar instalacao completa no QEMU (fullscreen + HD 32 MB):
+      .\build.ps1 -InstallTest
+
+  - Dar boot direto no HD virtual ja instalado (sem a midia de instalacao):
+      .\build.ps1 -BootInstalled
+
+  - Compilar imagem de boot direto (pula o Setup sem precisar instalar):
+      .\build.ps1 -DirectBoot
+
+  - Apenas compilar tudo do zero sem abrir QEMU:
+      .\build.ps1 -NoRun -Rebuild
+
+  - Rodar QEMU em modo janela (em vez de fullscreen):
+      .\build.ps1 -Windowed
+
+  - Abrir o gravador grafico de pendrive USB no Windows:
+      .\create_usb.ps1
+================================================================================

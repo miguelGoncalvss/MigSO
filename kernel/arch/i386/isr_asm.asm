@@ -216,4 +216,39 @@ syscall_isr_wrapper:
     add esp, 8
     iret
 
+; ============================================================
+; ISR de Yield Cooperativo / Troca de Contexto (Vetor 48 / 0x30)
+; Nao incrementa timer_ticks nem envia EOI espurio ao PIC!
+; ============================================================
+global _yield_isr_wrapper
+global yield_isr_wrapper
+extern _yield_handler_c
 
+_yield_isr_wrapper:
+yield_isr_wrapper:
+    push dword 0        ; Dummy error code
+    push dword 48       ; Vetor 48 (0x30)
+    pusha
+
+    mov ax, ds
+    push eax
+
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+
+    push esp
+    call _yield_handler_c
+    mov esp, eax        ; Troca atomica de contexto
+
+    pop eax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+
+    popa
+    add esp, 8
+    iret

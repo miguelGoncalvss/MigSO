@@ -60,7 +60,7 @@ void gdt_init(void) {
     gdt_set_gate(4, 0, 0xFFFFFFFF, 0xF2, 0xCF);
 
     // 5: Task State Segment (TSS - 0x28)
-    write_tss(5, 0x10, 0x1FFFF0);
+    write_tss(5, 0x10, 0x003FFFF0);
 
     // Carrega a nova GDT e ativa o TSS no processador
     gdt_flush((uint32_t)&gdt_ptr);

@@ -12,12 +12,12 @@
 #define KEY_ENTER        13
 #define KEY_TAB          9
 #define KEY_BACKSPACE    127
-#define KEY_DELETE       0x7f
 #define KEY_HOME         0xe0
 #define KEY_END          0xe1
 #define KEY_PAGEUP       0xe2
 #define KEY_PAGEDOWN     0xe3
 #define KEY_INSERT       0xe4
+#define KEY_DELETE       0xe5
 
 #define KEY_F1           (0x80+0x3b)
 #define KEY_F2           (0x80+0x3c)
@@ -39,28 +39,32 @@
 #define KEY_RALT         (0x80+0x38)
 #define KEY_LALT         (0x80+0x38)
 
-// Estrutura de evento de teclado
+// Estrutura de evento de teclado (driver puro, desacoplado de UI/Shell)
 typedef struct {
     int pressed;            // 1 se pressionada, 0 se solta
-    unsigned char key;      // Codigo ASCII ou chave especial
-    int ctrl;               // Estado da tecla Ctrl
-    int shift;              // Estado da tecla Shift
-    int alt;                // Estado da tecla Alt
+    unsigned char key;      // Codigo ASCII ou tecla especial
+    unsigned char scancode; // Scancode bruto Set 1 (sem bit de release)
+    int extended;           // 1 se precedido por prefixo 0xE0
+    int ctrl;               // Estado da tecla Ctrl no momento do evento
+    int shift;              // Estado da tecla Shift no momento do evento
+    int alt;                // Estado da tecla Alt no momento do evento
 } key_event_t;
 
 void keyboard_init(void);
+void keyboard_flush(void);
+
+// Consumo da fila de eventos (ring buffer preenchido pela IRQ1)
+int  keyboard_poll_event(key_event_t* event);
+int  keyboard_get_event(key_event_t* event);
+
+// Auxiliares para "pressione qualquer tecla" (ex: matrix, pause)
 int  keyboard_has_key(void);
 void keyboard_clear_key(void);
 
-// Modos de captura direta para DOOM, Jogos, Editor CLI e GUI
-void keyboard_set_doom_mode(int enabled);
-int  keyboard_is_doom_mode(void);
-int  keyboard_get_doom_key(int* pressed, unsigned char* doom_key);
-int  keyboard_get_event(key_event_t* event);
-
-// Consultas de modificadores
+// Consultas de modificadores em tempo real
 int  keyboard_is_ctrl_down(void);
 int  keyboard_is_shift_down(void);
 int  keyboard_is_alt_down(void);
+int  keyboard_is_caps_lock(void);
 
 #endif // DRIVERS_KEYBOARD_H

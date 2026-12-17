@@ -17,6 +17,10 @@
 #define MIGFS_FILE_TABLE_SECTORS 8      // 64 arquivos * 64 bytes = 4096 bytes = 8 setores
 #define MIGFS_DATA_START_LBA 1035
 
+// Flags do Superbloco (distingue Midia de Instalacao vs Disco Instalado)
+#define MIGFS_SB_FLAG_INSTALL_MEDIA  0x01
+#define MIGFS_SB_FLAG_INSTALLED      0x02
+
 // Estrutura em disco de metadados de arquivo (64 bytes)
 typedef struct migfs_disk_entry {
     char name[MIGFS_MAX_FILENAME];
@@ -67,11 +71,13 @@ typedef struct {
 // Inicializacao do sistema de arquivos e carga dos arquivos embutidos / do disco
 void          migfs_init(void);
 
-// Persistencia em disco ATA
+// Persistencia em disco ATA / SATA AHCI (unificado via disk.h)
 int           migfs_sync_to_disk(void);
+int           migfs_sync_to_disk_device(int disk_id, uint32_t sb_flags);
 int           migfs_load_from_disk(void);
 int           migfs_format_disk(void);
 int           migfs_is_persisted(void);
+int           migfs_is_install_media(void);
 
 // Operacoes fundamentais de arquivos
 int           migfs_create(const char* name, const char* content, size_t size, uint32_t flags);
@@ -83,7 +89,6 @@ int           migfs_append(const char* name, const char* content, size_t size);
 int           migfs_touch(const char* name);
 int           migfs_delete(const char* name);
 int           migfs_exists(const char* name);
-int           load_doom_wad_from_disk(void);
 
 // Gerenciamento de Diretorios e Manipulacao de Arquivos
 int           migfs_mkdir(const char* path);
