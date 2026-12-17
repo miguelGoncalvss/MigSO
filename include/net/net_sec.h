@@ -83,6 +83,8 @@ typedef struct {
 #define SHARK_FILTER_DHCP   4
 #define SHARK_FILTER_DNS    5
 #define SHARK_FILTER_DROP   6
+#define SHARK_FILTER_TCP    7
+#define SHARK_FILTER_HTTP   8
 
 typedef struct {
     uint32_t id;

@@ -265,16 +265,17 @@ static void render_tab_privacy(gui_window_t* win) {
 }
 
 static void render_tab_shark(gui_window_t* win) {
-    // Barra de Filtros estilo Wireshark
-    static const char* flabels[6] = { "ALL", "ARP", "ICMP", "DHCP", "DNS", "DROP" };
-    static const int   fvals[6]   = { SHARK_FILTER_ALL, SHARK_FILTER_ARP, SHARK_FILTER_ICMP, SHARK_FILTER_DHCP, SHARK_FILTER_DNS, SHARK_FILTER_DROP };
+    // Barra de Filtros estilo Wireshark (incluindo TCP e TLS/HTTP!)
+    static const char* flabels[8] = { "ALL", "ARP", "ICMP", "DHCP", "DNS", "TCP", "HTTP", "DROP" };
+    static const int   fvals[8]   = { SHARK_FILTER_ALL, SHARK_FILTER_ARP, SHARK_FILTER_ICMP, SHARK_FILTER_DHCP,
+                                      SHARK_FILTER_DNS, SHARK_FILTER_TCP, SHARK_FILTER_HTTP, SHARK_FILTER_DROP };
     int fx = win->x + 12;
-    for (int i = 0; i < 6; i++) {
-        gui_draw_button(fx, win->y + 54, 58, 20, flabels[i], shark_filter == fvals[i]);
-        fx += 62;
+    for (int i = 0; i < 8; i++) {
+        gui_draw_button(fx, win->y + 54, 48, 20, flabels[i], shark_filter == fvals[i]);
+        fx += 51;
     }
-    gui_draw_button(win->x + 412, win->y + 54, 96, 20, shark_is_paused() ? "Retomar" : "Pausar", shark_is_paused());
-    gui_draw_button(win->x + 514, win->y + 54, 94, 20, "Limpar", 0);
+    gui_draw_button(win->x + 424, win->y + 54, 90, 20, shark_is_paused() ? "Retomar" : "Pausar", shark_is_paused());
+    gui_draw_button(win->x + 518, win->y + 54, 90, 20, "Limpar", 0);
 
     // Painel 1: Lista de Pacotes Capturados (7 linhas)
     int list_y = win->y + 80;
@@ -312,7 +313,9 @@ static void render_tab_shark(gui_window_t* win) {
                           (p->proto_tag == SHARK_FILTER_ICMP) ? 0x00E4FFE4 :
                           (p->proto_tag == SHARK_FILTER_ARP)  ? 0x00FFF8D6 :
                           (p->proto_tag == SHARK_FILTER_DHCP) ? 0x00F3E4FF :
-                          (p->proto_tag == SHARK_FILTER_DNS)  ? 0x00E4F2FF : GUI_COLOR_WHITE;
+                          (p->proto_tag == SHARK_FILTER_DNS)  ? 0x00E4F2FF :
+                          (p->proto_tag == SHARK_FILTER_HTTP) ? 0x00D8FFE8 :
+                          (p->proto_tag == SHARK_FILTER_TCP)  ? 0x00EEF3FF : GUI_COLOR_WHITE;
         gui_draw_rect_fill(win->x + 14, ry, win->w - 28, 17, row_bg);
 
         net_format_ip(p->src_ip, ip1, sizeof(ip1));
@@ -473,21 +476,22 @@ void app_net_handle_click(gui_window_t* win, int mx, int my) {
     } else if (net_active_tab == NET_TAB_SHARK) {
         // Botoes de filtro / Pausar / Limpar
         if (my >= win->y + 54 && my <= win->y + 74) {
-            static const int fvals[6] = { SHARK_FILTER_ALL, SHARK_FILTER_ARP, SHARK_FILTER_ICMP, SHARK_FILTER_DHCP, SHARK_FILTER_DNS, SHARK_FILTER_DROP };
+            static const int fvals[8] = { SHARK_FILTER_ALL, SHARK_FILTER_ARP, SHARK_FILTER_ICMP, SHARK_FILTER_DHCP,
+                                          SHARK_FILTER_DNS, SHARK_FILTER_TCP, SHARK_FILTER_HTTP, SHARK_FILTER_DROP };
             int fx = win->x + 12;
-            for (int i = 0; i < 6; i++) {
-                if (mx >= fx && mx <= fx + 58) {
+            for (int i = 0; i < 8; i++) {
+                if (mx >= fx && mx <= fx + 48) {
                     shark_filter = fvals[i];
                     shark_sel_id = -1;
                     sound_play_sfx(SFX_CLICK);
                     return;
                 }
-                fx += 62;
+                fx += 51;
             }
-            if (mx >= win->x + 412 && mx <= win->x + 508) {
+            if (mx >= win->x + 424 && mx <= win->x + 514) {
                 shark_set_paused(!shark_is_paused());
                 sound_play_sfx(SFX_CLICK);
-            } else if (mx >= win->x + 514 && mx <= win->x + 608) {
+            } else if (mx >= win->x + 518 && mx <= win->x + 608) {
                 shark_clear();
                 shark_sel_id = -1;
                 sound_play_sfx(SFX_CLICK);

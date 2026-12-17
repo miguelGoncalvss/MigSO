@@ -2,6 +2,7 @@
 #include <gui/gfx.h>
 #include <gui/app_sysmon.h>
 #include <gui/app_net.h>
+#include <gui/app_browser.h>
 #include <net/net.h>
 #include <net/net_sec.h>
 #include <drivers/e1000.h>
@@ -316,6 +317,28 @@ static void draw_icon_desenho_24x18(int x, int y, const uint8_t icon[18][24]) {
     }
 }
 
+// Icone Globo Web (migBrowser 24x18)
+static const uint8_t icon_browser_24x18[18][24] = {
+    {0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0},
+    {0,0,0,0,0,1,1,5,5,5,1,5,5,1,5,5,5,1,1,0,0,0,0,0},
+    {0,0,0,0,1,5,5,7,7,1,5,5,5,5,1,7,5,5,5,1,0,0,0,0},
+    {0,0,0,1,5,7,7,7,1,5,5,7,7,5,5,1,7,7,5,5,1,0,0,0},
+    {0,0,0,1,5,7,7,1,5,5,7,7,7,5,5,5,1,7,5,5,1,0,0,0},
+    {0,0,1,5,5,5,1,5,5,7,7,7,5,5,5,5,5,1,5,5,5,1,0,0},
+    {0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0},
+    {0,0,1,5,5,5,1,5,5,5,7,7,7,7,5,5,5,1,5,5,5,1,0,0},
+    {0,0,1,5,5,5,1,5,5,5,5,7,7,7,5,5,5,1,5,7,5,1,0,0},
+    {0,0,1,5,5,5,1,5,5,5,5,7,7,5,5,5,5,1,7,7,5,1,0,0},
+    {0,0,1,5,5,5,1,5,5,5,5,5,5,5,5,5,5,1,7,5,5,1,0,0},
+    {0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0},
+    {0,0,1,5,5,5,1,5,5,5,5,5,5,5,5,5,5,1,5,5,5,1,0,0},
+    {0,0,0,1,5,5,5,1,5,5,5,7,7,5,5,5,1,5,5,5,1,0,0,0},
+    {0,0,0,1,5,5,5,5,1,5,5,7,5,5,5,1,5,5,5,5,1,0,0,0},
+    {0,0,0,0,1,5,5,5,5,1,5,5,5,5,1,5,5,5,5,1,0,0,0,0},
+    {0,0,0,0,0,1,1,5,5,5,1,5,5,1,5,5,5,1,1,0,0,0,0,0},
+    {0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0}
+};
+
 static void draw_menu_bar(int active_menu) {
     gui_draw_rect_fill(0, 0, GUI_WIDTH, 20, GUI_COLOR_WHITE);
     gui_draw_line_h(0, 20, GUI_WIDTH, GUI_COLOR_BLACK);
@@ -441,6 +464,7 @@ static void draw_dropdown_menu(int menu_id, int hover_item) {
         draw_dropdown_list(180, 21, 185, items, 5, hover_item);
     } else if (menu_id == 2) {
         static const char* items[] = {
+            "migBrowser (Web HTTPS)",
             "Text Editor",
             "Desenho (Paint)",
             "Game Boy (migBoy)",
@@ -449,7 +473,7 @@ static void draw_dropdown_menu(int menu_id, int hover_item) {
             "Restart migOS",
             "Shut Down (CLI)"
         };
-        draw_dropdown_list(232, 21, 180, items, 7, hover_item);
+        draw_dropdown_list(232, 21, 196, items, 8, hover_item);
     } else if (menu_id == 7) {
         static const char* items[] = {
             "migOS User Guide",
@@ -524,7 +548,7 @@ static void draw_dropdown_menu(int menu_id, int hover_item) {
         gui_draw_string(mx + 12, my + 74, up_str, GUI_COLOR_DARK_GRAY);
     } else if (menu_id == 9) {
         // Painel Dropdown "Rede / eth0" no canto superior direito
-        int mx = GUI_WIDTH - 265, my = 21, mw = 260, mh = 164;
+        int mx = GUI_WIDTH - 265, my = 21, mw = 260, mh = 182;
         gui_draw_rect_fill(mx + 3, my + 3, mw, mh, GUI_COLOR_BLACK);
         gui_draw_rect_fill(mx, my, mw, mh, GUI_COLOR_WHITE);
         gui_draw_rect(mx, my, mw, mh, GUI_COLOR_BLACK);
@@ -548,6 +572,7 @@ static void draw_dropdown_menu(int menu_id, int hover_item) {
         gui_draw_line_h(mx + 2, my + 43, mw - 4, GUI_COLOR_BLACK);
 
         static const char* items[] = {
+            "Abrir migBrowser (Web)",
             "Network Manager (eth0)",
             "Firewall (migFW)",
             "Privacidade (migShield)",
@@ -555,7 +580,7 @@ static void draw_dropdown_menu(int menu_id, int hover_item) {
             "Test Ping (Gateway)",
             "Disconnect eth0"
         };
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 7; i++) {
             int iy = my + 48 + (i * 18);
             if (hover_item == i) {
                 gui_draw_rect_fill(mx + 2, iy - 2, mw - 4, 18, GUI_COLOR_BLACK);
@@ -625,10 +650,11 @@ static void gui_save_editor_file(void) {
 #define WIN_ID_SYSMON     7
 #define WIN_ID_HELP       8
 #define WIN_ID_NET        9
+#define WIN_ID_BROWSER    10
 
-#define NUM_GUI_WINDOWS   9
+#define NUM_GUI_WINDOWS   10
 
-static int z_order[NUM_GUI_WINDOWS] = { WIN_ID_ABOUT, WIN_ID_FILES, WIN_ID_EDITOR, WIN_ID_SCRIPT_OUT, WIN_ID_DESENHO, WIN_ID_GAMEBOY, WIN_ID_SYSMON, WIN_ID_HELP, WIN_ID_NET };
+static int z_order[NUM_GUI_WINDOWS] = { WIN_ID_ABOUT, WIN_ID_FILES, WIN_ID_EDITOR, WIN_ID_SCRIPT_OUT, WIN_ID_DESENHO, WIN_ID_GAMEBOY, WIN_ID_SYSMON, WIN_ID_HELP, WIN_ID_NET, WIN_ID_BROWSER };
 static int gui_help_page = 0; // 0 = Guia de Uso, 1 = Atalhos de Teclado
 
 static void bring_window_to_front(int win_id) {
@@ -1029,9 +1055,22 @@ static int desenho_is_drawing = 0;
 static int desenho_last_x = -1;
 static int desenho_last_y = -1;
 static int start_with_desenho = 0;
+static int start_with_browser = 0;
+static char start_browser_url[256] = "";
 
 void gui_launch_desenho(void) {
     start_with_desenho = 1;
+    gui_launch_desktop();
+}
+
+void gui_launch_browser(const char* url) {
+    start_with_browser = 1;
+    if (url && url[0]) {
+        strncpy(start_browser_url, url, sizeof(start_browser_url) - 1);
+        start_browser_url[sizeof(start_browser_url) - 1] = '\0';
+    } else {
+        start_browser_url[0] = '\0';
+    }
     gui_launch_desktop();
 }
 
@@ -1388,13 +1427,37 @@ void gui_launch_desktop(void) {
         .close_pressed = 0
     };
 
+    // Janela 10: migBrowser (Navegador Web Bare-Metal HTTP/HTTPS TLS 1.2)
+    int br_w = (GUI_WIDTH >= 1200) ? 900 : (GUI_WIDTH - 100);
+    int br_h = (GUI_HEIGHT >= 720) ? 580 : (GUI_HEIGHT - 80);
+    if (br_w < 540) br_w = 540;
+    if (br_h < 380) br_h = 380;
+    gui_window_t win_browser = {
+        .x = 30, .y = 32, .w = br_w, .h = br_h,
+        .title = "migBrowser v0.6 - Bare-Metal HTTPS Web Browser",
+        .is_open = 0, .is_dragging = 0,
+        .drag_off_x = 0, .drag_off_y = 0,
+        .close_pressed = 0
+    };
+
     desenho_init_canvas();
+    app_browser_init();
 
     if (start_with_desenho) {
         win_about.is_open = 0;
         win_desenho.is_open = 1;
         bring_window_to_front(WIN_ID_DESENHO);
         start_with_desenho = 0;
+    }
+    if (start_with_browser) {
+        win_about.is_open = 0;
+        win_browser.is_open = 1;
+        bring_window_to_front(WIN_ID_BROWSER);
+        if (start_browser_url[0]) {
+            app_browser_open_url(start_browser_url);
+        }
+        start_with_browser = 0;
+        start_browser_url[0] = '\0';
     }
 
     gui_load_file_to_editor("readme.txt");
@@ -1465,11 +1528,17 @@ void gui_launch_desktop(void) {
                     win_editor.is_open = 0;
                 } else if (win_files.is_open) {
                     win_files.is_open = 0;
+                } else if (win_browser.is_open) {
+                    win_browser.is_open = 0;
+                } else if (win_net.is_open) {
+                    win_net.is_open = 0;
                 } else if (win_about.is_open) {
                     win_about.is_open = 0;
                 } else {
                     running = 0;
                 }
+            } else if (z_order[NUM_GUI_WINDOWS - 1] == WIN_ID_BROWSER && win_browser.is_open) {
+                app_browser_handle_key(key);
             } else if (z_order[NUM_GUI_WINDOWS - 1] == WIN_ID_DESENHO && win_desenho.is_open) {
                 if (key == 'p' || key == 'P' || key == 'c' || key == 'C') {
                     desenho_active_tool = DESENHO_TOOL_PEN;
@@ -1570,9 +1639,13 @@ void gui_launch_desktop(void) {
             }
         }
 
-        // 2. Le Estado do Mouse
+        // 2. Le Estado do Mouse e Scroll Wheel
         mouse_state_t mouse;
         mouse_get_state(&mouse);
+        int scroll_d = mouse_consume_scroll();
+        if (scroll_d != 0 && win_browser.is_open && z_order[NUM_GUI_WINDOWS - 1] == WIN_ID_BROWSER) {
+            app_browser_handle_scroll(scroll_d);
+        }
 
         int mx = mouse.x;
         int my = mouse.y;
@@ -1652,6 +1725,7 @@ void gui_launch_desktop(void) {
                 } else if (hover_menu_item == 5) { // Close Active Window (Z-Order)
                     for (int zi = NUM_GUI_WINDOWS - 1; zi >= 0; zi--) {
                         int wid = z_order[zi];
+                        if (wid == WIN_ID_BROWSER && win_browser.is_open) { win_browser.is_open = 0; break; }
                         if (wid == WIN_ID_NET && win_net.is_open) { win_net.is_open = 0; break; }
                         if (wid == WIN_ID_HELP && win_help.is_open) { win_help.is_open = 0; break; }
                         if (wid == WIN_ID_SYSMON && win_sysmon.is_open) { win_sysmon.is_open = 0; break; }
@@ -1745,6 +1819,7 @@ void gui_launch_desktop(void) {
                     win_sysmon.is_open = 0;
                     win_help.is_open = 0;
                     win_net.is_open = 0;
+                    win_browser.is_open = 0;
                 } else if (hover_menu_item == 3) { // Refresh Desktop
                     gfx_mark_full_dirty();
                 } else if (hover_menu_item == 4) { // Toggle System Monitor
@@ -1755,20 +1830,24 @@ void gui_launch_desktop(void) {
                 active_menu = 0;
             }
         } else if (active_menu == 2) { // Menu Special
-            if (mx >= 232 && mx <= 412 && my >= 21 && my <= 155) {
+            if (mx >= 232 && mx <= 428 && my >= 21 && my <= 173) {
                 hover_menu_item = (my - 23) / 18;
                 if (hover_menu_item < 0) hover_menu_item = 0;
-                if (hover_menu_item > 6) hover_menu_item = 6;
+                if (hover_menu_item > 7) hover_menu_item = 7;
             }
             if (click_just_pressed && my > 20) {
-                if (hover_menu_item == 0) { // Text Editor
+                if (hover_menu_item == 0) { // migBrowser (Web HTTPS)
+                    win_browser.is_open = 1;
+                    bring_window_to_front(WIN_ID_BROWSER);
+                    sound_play_sfx(SFX_CLICK);
+                } else if (hover_menu_item == 1) { // Text Editor
                     win_editor.is_open = 1;
                     bring_window_to_front(WIN_ID_EDITOR);
-                } else if (hover_menu_item == 1) { // Desenho (Paint)
+                } else if (hover_menu_item == 2) { // Desenho (Paint)
                     win_desenho.is_open = 1;
                     win_desenho.x = 70; win_desenho.y = 45;
                     bring_window_to_front(WIN_ID_DESENHO);
-                } else if (hover_menu_item == 2) { // Game Boy (migBoy)
+                } else if (hover_menu_item == 3) { // Game Boy (migBoy)
                     const char* gb_rom = migfs_exists("PokemonRed.gb") ? "PokemonRed.gb" : (migfs_exists("pokemon.gb") ? "pokemon.gb" : (migfs_exists("game.gb") ? "game.gb" : "PokemonRed.gb"));
                     int res = gameboy_gui_load_rom(gb_rom);
                     if (res == 0) {
@@ -1778,7 +1857,7 @@ void gui_launch_desktop(void) {
                     } else {
                         sound_play_sfx(SFX_ALERT);
                     }
-                } else if (hover_menu_item == 3) { // Snake Game
+                } else if (hover_menu_item == 4) { // Snake Game
                     vga_clear();
                     snake_game_main();
                     keyboard_flush();
@@ -1788,12 +1867,12 @@ void gui_launch_desktop(void) {
                     active_menu = 0;
                     selected_icon = 0;
                     prev_left_button = 0;
-                } else if (hover_menu_item == 4) { // Sync Disk (MIGFS)
+                } else if (hover_menu_item == 5) { // Sync Disk (MIGFS)
                     migfs_sync_to_disk();
                     sound_play_sfx(SFX_SUCCESS);
-                } else if (hover_menu_item == 5) { // Restart
+                } else if (hover_menu_item == 6) { // Restart
                     reboot_system();
-                } else if (hover_menu_item == 6) { // Shut Down
+                } else if (hover_menu_item == 7) { // Shut Down
                     running = 0;
                 }
                 active_menu = 0;
@@ -1847,38 +1926,42 @@ void gui_launch_desktop(void) {
             }
         } else if (active_menu == 9) { // Menu Rede / Seguranca / migShark (Header direito)
             int nmx = GUI_WIDTH - 265;
-            if (mx >= nmx && mx <= nmx + 260 && my >= 67 && my <= 183) {
+            if (mx >= nmx && mx <= nmx + 260 && my >= 67 && my <= 201) {
                 hover_menu_item = (my - 67) / 18;
                 if (hover_menu_item < 0) hover_menu_item = 0;
-                if (hover_menu_item > 5) hover_menu_item = 5;
+                if (hover_menu_item > 6) hover_menu_item = 6;
             }
             if (click_just_pressed && my > 20) {
-                if (hover_menu_item == 0) { // Network Manager (Conexao)
+                if (hover_menu_item == 0) { // Abrir migBrowser (Web)
+                    win_browser.is_open = 1;
+                    bring_window_to_front(WIN_ID_BROWSER);
+                    sound_play_sfx(SFX_CLICK);
+                } else if (hover_menu_item == 1) { // Network Manager (Conexao)
                     app_net_set_tab(NET_TAB_CONN);
                     win_net.is_open = 1;
                     bring_window_to_front(WIN_ID_NET);
                     sound_play_sfx(SFX_CLICK);
-                } else if (hover_menu_item == 1) { // Firewall (migFW)
+                } else if (hover_menu_item == 2) { // Firewall (migFW)
                     app_net_set_tab(NET_TAB_FW);
                     win_net.is_open = 1;
                     bring_window_to_front(WIN_ID_NET);
                     sound_play_sfx(SFX_CLICK);
-                } else if (hover_menu_item == 2) { // Privacidade (migShield)
+                } else if (hover_menu_item == 3) { // Privacidade (migShield)
                     app_net_set_tab(NET_TAB_PRIV);
                     win_net.is_open = 1;
                     bring_window_to_front(WIN_ID_NET);
                     sound_play_sfx(SFX_CLICK);
-                } else if (hover_menu_item == 3) { // migShark (Pacotes)
+                } else if (hover_menu_item == 4) { // migShark (Pacotes)
                     app_net_set_tab(NET_TAB_SHARK);
                     win_net.is_open = 1;
                     bring_window_to_front(WIN_ID_NET);
                     sound_play_sfx(SFX_CLICK);
-                } else if (hover_menu_item == 4) { // Test Ping (Gateway)
+                } else if (hover_menu_item == 5) { // Test Ping (Gateway)
                     app_net_set_tab(NET_TAB_CONN);
                     app_net_run_ping_test();
                     win_net.is_open = 1;
                     bring_window_to_front(WIN_ID_NET);
-                } else if (hover_menu_item == 5) { // Disconnect eth0
+                } else if (hover_menu_item == 6) { // Disconnect eth0
                     net_disconnect();
                     sound_play_sfx(SFX_CLICK);
                 }
@@ -1936,7 +2019,25 @@ void gui_launch_desktop(void) {
                 for (int zi = NUM_GUI_WINDOWS - 1; zi >= 0; zi--) {
                     int wid = z_order[zi];
 
-                    if (wid == WIN_ID_NET && win_net.is_open) {
+                    if (wid == WIN_ID_BROWSER && win_browser.is_open) {
+                        if (mx >= win_browser.x && mx <= win_browser.x + win_browser.w &&
+                            my >= win_browser.y && my <= win_browser.y + win_browser.h) {
+                            bring_window_to_front(WIN_ID_BROWSER);
+                            click_handled = 1;
+                            if (mx >= win_browser.x + 4 && mx <= win_browser.x + 19 &&
+                                my >= win_browser.y + 3 && my <= win_browser.y + 18) {
+                                win_browser.close_pressed = 1;
+                                close_box_tracking = WIN_ID_BROWSER;
+                            } else if (my <= win_browser.y + 20) {
+                                win_browser.is_dragging = 1;
+                                win_browser.drag_off_x = mx - win_browser.x;
+                                win_browser.drag_off_y = my - win_browser.y;
+                            } else {
+                                app_browser_handle_click(&win_browser, mx, my);
+                            }
+                            break;
+                        }
+                    } else if (wid == WIN_ID_NET && win_net.is_open) {
                         if (mx >= win_net.x && mx <= win_net.x + win_net.w &&
                             my >= win_net.y && my <= win_net.y + win_net.h) {
                             bring_window_to_front(WIN_ID_NET);
@@ -2388,6 +2489,7 @@ void gui_launch_desktop(void) {
                 else if (close_box_tracking == WIN_ID_SYSMON) tw = &win_sysmon;
                 else if (close_box_tracking == WIN_ID_HELP) tw = &win_help;
                 else if (close_box_tracking == WIN_ID_NET) tw = &win_net;
+                else if (close_box_tracking == WIN_ID_BROWSER) tw = &win_browser;
 
                 if (tw && tw->is_open) {
                     int in_box = (mx >= tw->x + 4 && mx <= tw->x + 19 && my >= tw->y + 3 && my <= tw->y + 18);
@@ -2408,6 +2510,7 @@ void gui_launch_desktop(void) {
                     else if (close_box_tracking == WIN_ID_SYSMON) tw = &win_sysmon;
                     else if (close_box_tracking == WIN_ID_HELP) tw = &win_help;
                     else if (close_box_tracking == WIN_ID_NET) tw = &win_net;
+                    else if (close_box_tracking == WIN_ID_BROWSER) tw = &win_browser;
 
                     if (tw && tw->is_open && tw->close_pressed) {
                         tw->is_open = 0;
@@ -2428,6 +2531,7 @@ void gui_launch_desktop(void) {
                 win_sysmon.is_dragging = 0;
                 win_help.is_dragging = 0;
                 win_net.is_dragging = 0;
+                win_browser.is_dragging = 0;
                 desenho_is_drawing = 0;
                 desenho_last_x = -1;
                 desenho_last_y = -1;
@@ -2495,6 +2599,12 @@ void gui_launch_desktop(void) {
                 if (win_net.x < 4) win_net.x = 4;
                 if (win_net.y < 22) win_net.y = 22;
             }
+            if (win_browser.is_dragging) {
+                win_browser.x = mx - win_browser.drag_off_x;
+                win_browser.y = my - win_browser.drag_off_y;
+                if (win_browser.x < 4) win_browser.x = 4;
+                if (win_browser.y < 22) win_browser.y = 22;
+            }
 
             // Traco continuo no Canvas de Desenho enquanto o botao do mouse estiver pressionado
             if (mouse.left_button && desenho_is_drawing && win_desenho.is_open) {
@@ -2518,7 +2628,7 @@ void gui_launch_desktop(void) {
             // 5. Processamento de Icones do Desktop (alinhados dinamicamente a borda direita)
             if (click_just_pressed && !click_handled &&
                 !win_about.is_dragging && !win_files.is_dragging && !win_editor.is_dragging && !win_script_out.is_dragging &&
-                !win_desenho.is_dragging && !win_gameboy.is_dragging && !win_sysmon.is_dragging && !win_help.is_dragging && !win_net.is_dragging && !desenho_is_drawing) {
+                !win_desenho.is_dragging && !win_gameboy.is_dragging && !win_sysmon.is_dragging && !win_help.is_dragging && !win_net.is_dragging && !win_browser.is_dragging && !desenho_is_drawing) {
 
                 int icon_min_x = GUI_WIDTH - 80;
                 int icon_max_x = GUI_WIDTH - 6;
@@ -2532,6 +2642,7 @@ void gui_launch_desktop(void) {
                     else if (my >= 192 && my <= 240) clicked_icon = 4;
                     else if (my >= 248 && my <= 296) clicked_icon = 5;
                     else if (my >= 304 && my <= 352) clicked_icon = 6;
+                    else if (my >= 360 && my <= 408) clicked_icon = 8;
                     else if (my >= trash_y - 6 && my <= trash_y + 50) clicked_icon = 7;
                 }
 
@@ -2575,6 +2686,10 @@ void gui_launch_desktop(void) {
                             prev_left_button = 0;
                         } else if (clicked_icon == 6) {
                             running = 0;
+                        } else if (clicked_icon == 8) {
+                            win_browser.is_open = 1;
+                            bring_window_to_front(WIN_ID_BROWSER);
+                            sound_play_sfx(SFX_CLICK);
                         }
                         last_click_icon = 0;
                         last_click_time = 0;
@@ -2651,6 +2766,15 @@ void gui_launch_desktop(void) {
             gui_draw_string(ix - 18, 332, "Terminal", GUI_COLOR_BLACK);
         }
 
+        // Icone 8: migBrowser (Web HTTPS)
+        draw_icon_desenho_24x18(ix, 364, icon_browser_24x18);
+        if (selected_icon == 8) {
+            gui_draw_rect_fill(ix - 20, 386, 62, 18, GUI_COLOR_BLACK);
+            gui_draw_string(ix - 16, 388, "migWeb", GUI_COLOR_WHITE);
+        } else {
+            gui_draw_string(ix - 16, 388, "migWeb", GUI_COLOR_BLACK);
+        }
+
         // Icone 7: Trash
         draw_icon_trash_20x22(ix + 2, trash_y, icon_trash_20x22);
         if (selected_icon == 7) {
@@ -2699,6 +2823,11 @@ void gui_launch_desktop(void) {
                     gui_draw_window(&win_net);
                     app_net_render(&win_net);
                 }
+            } else if (wid == WIN_ID_BROWSER) {
+                if (win_browser.is_open) {
+                    gui_draw_window(&win_browser);
+                    app_browser_render(&win_browser, mx, my);
+                }
             }
         }
 
@@ -2721,6 +2850,11 @@ void gui_launch_desktop(void) {
         // Envia para o Framebuffer Linear via SSE2 + PAT Write-Combining (Dirty Rects)
         gfx_mark_full_dirty();
         gfx_present();
+
+        // Executa navegacao diferida do migBrowser APOS mostrar feedback "Carregando..." na tela!
+        if (win_browser.is_open) {
+            app_browser_tick(&win_browser);
+        }
 
         sleep(10);
     }

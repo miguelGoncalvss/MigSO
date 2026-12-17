@@ -16,6 +16,9 @@
 #include <drivers/e1000.h>
 #include <net/net.h>
 #include <net/net_sec.h>
+#include <net/http.h>
+#include <gui/gui.h>
+#include <fs/migfs.h>
 #include <drivers/mouse.h>
 #include <drivers/keyboard.h>
 #include <installer/setup.h>
@@ -973,6 +976,10 @@ void cmd_shark(const char* args) {
     if (strcmp(args, "udp") == 0)  { shark_print_list(SHARK_FILTER_UDP);  return; }
     if (strcmp(args, "dhcp") == 0) { shark_print_list(SHARK_FILTER_DHCP); return; }
     if (strcmp(args, "dns") == 0)  { shark_print_list(SHARK_FILTER_DNS);  return; }
+    if (strcmp(args, "tcp") == 0)  { shark_print_list(SHARK_FILTER_TCP);  return; }
+    if (strcmp(args, "http") == 0 || strcmp(args, "tls") == 0 || strcmp(args, "https") == 0) {
+        shark_print_list(SHARK_FILTER_HTTP); return;
+    }
     if (strcmp(args, "drop") == 0) { shark_print_list(SHARK_FILTER_DROP); return; }
     if (strcmp(args, "clear") == 0) {
         shark_clear();
@@ -990,4 +997,89 @@ void cmd_shark(const char* args) {
         return;
     }
     shark_print_list(SHARK_FILTER_ALL);
+}
+
+void cmd_curl(const char* args) {
+    while (*args == ' ') args++;
+    if (*args == '\0') {
+        vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+        vga_puts("Uso: curl <url> [arquivo_destino]  |  wget <url> [arquivo]\n");
+        vga_puts("Ex.: curl http://info.cern.ch\n");
+        vga_puts("     curl https://example.com\n");
+        vga_puts("     wget https://example.com pagina.html\n");
+        return;
+    }
+
+    char url[HTTP_MAX_URL];
+    char outfile[64] = "";
+    size_t ulen = 0;
+    while (*args && *args != ' ' && ulen + 1 < sizeof(url)) url[ulen++] = *args++;
+    url[ulen] = '\0';
+    while (*args == ' ') args++;
+    if (*args) {
+        strncpy(outfile, args, sizeof(outfile) - 1);
+        outfile[sizeof(outfile) - 1] = '\0';
+    }
+
+    vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
+    vga_puts("[HTTP/TLS] Conectando a "); vga_puts(url); vga_puts("...\n");
+
+    http_response_t resp;
+    int rc = http_get(url, &resp, NULL);
+    if (rc != 0 || !resp.ok) {
+        vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
+        vga_puts("[ERRO] "); vga_puts(resp.error_msg[0] ? resp.error_msg : "Falha na requisicao");
+        vga_putc('\n');
+        http_response_free(&resp);
+        return;
+    }
+
+    char num[16];
+    vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+    vga_puts("[OK] HTTP "); itoa(resp.status_code, num, 10); vga_puts(num);
+    vga_puts(" | "); itoa((int)resp.body_len, num, 10); vga_puts(num); vga_puts(" bytes | ");
+    itoa((int)resp.elapsed_ms, num, 10); vga_puts(num); vga_puts(" ms\n");
+
+    if (resp.is_https) {
+        vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+        vga_puts(" [TLS 1.2 BARE-METAL] Cifra: "); vga_puts(resp.tls_cipher);
+        if (resp.cert_cn[0]) { vga_puts(" | Cert CN: "); vga_puts(resp.cert_cn); }
+        if (resp.cert_issuer[0]) { vga_puts(" | Emissor: "); vga_puts(resp.cert_issuer); }
+        vga_putc('\n');
+    }
+
+    if (outfile[0]) {
+        char full[64];
+        shell_resolve_path(outfile, full, sizeof(full));
+        if (migfs_exists(full)) migfs_delete(full);
+        if (migfs_create(full, (const char*)resp.body, resp.body_len, 0) == 0) {
+            migfs_sync_to_disk();
+            vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+            vga_puts("[SAVED] Gravado em "); vga_puts(full); vga_putc('\n');
+        } else {
+            vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
+            vga_puts("[ERRO] Falha ao gravar arquivo no MIGFS.\n");
+        }
+    } else {
+        vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
+        size_t show = (resp.body_len > 1400) ? 1400 : resp.body_len;
+        for (size_t i = 0; i < show; i++) {
+            unsigned char ch = resp.body[i];
+            if (ch == '\r') continue;
+            if (ch == '\n' || ch == '\t' || (ch >= 32 && ch <= 126)) vga_putc((char)ch);
+        }
+        if (resp.body_len > show) {
+            vga_set_color(VGA_COLOR_LIGHT_GREY, VGA_COLOR_BLACK);
+            vga_puts("\n... (truncado; use 'wget <url> arquivo.html' para salvar completo)\n");
+        } else {
+            vga_putc('\n');
+        }
+    }
+
+    http_response_free(&resp);
+}
+
+void cmd_browser(const char* args) {
+    while (*args == ' ') args++;
+    gui_launch_browser(*args ? args : "about:home");
 }

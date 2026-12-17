@@ -150,6 +150,28 @@ PARTE 4 - SUBSISTEMA DE REDE BARE-METAL (Intel e1000 + TCP/IP + DHCP + GUI)
 
 30_gui_migshark_pacotes.png
     Aba "migShark" (Wireshark-like 3 paineis) na GUI: lista colorida com
-    filtros (ALL/ARP/ICMP/DHCP/DNS/DROP), arvore dissector em camadas
+    filtros (ALL/ARP/ICMP/DHCP/DNS/TCP/HTTP/DROP), arvore dissector em camadas
     (Frame -> Ethernet II -> IPv4 -> ICMP) e inspetor Hex + ASCII em tempo real.
+
+
+PARTE 5 - NAVEGADOR WEB BARE-METAL (migBrowser + TCP + TLS 1.2 + PNG DECODER)
+--------------------------------------------------------------------------------
+31_browser_home.png
+    Navegador grafico "migBrowser v0.6" em execucao na GUI System 7 exibindo
+    a pagina inicial embutida (about:home), barra de abas (+/x), barra de
+    navegacao (< > R Home [LOCAL] URL Ir Fav Src Save), barra de favoritos
+    persistentes (MIGFS), formularios de pesquisa (HTTPS/HTTP), links rapidos
+    e o icone "migWeb" no desktop.
+
+32_browser_https_example.png
+    Acesso real a https://example.com via pilha TCP (RFC 793) + TLS 1.2
+    bare-metal proprio (X25519 + ECDHE-ECDSA-AES128-GCM + SNI + X.509) em
+    180 ms, com cadeado verde [HTTPS] clicavel na barra de endereco e barra
+    de status exibindo "HTTPS TLS1.2 200 | 577 B | 180 ms | ECDHE-ECDSA-AES128-GCM".
+
+33_browser_https_png.png
+    Teste do decodificador nativo de imagens PNG (RFC 2083 + inflate zlib +
+    filtros Paeth/Sub/Up/Avg + alpha blending) sobre HTTPS TLS 1.2 bare-metal:
+    imagem PNG 100x100 (8090 B) baixada de https://httpbin.org/image/png e
+    renderizada pixel-a-pixel em 32-bit True Color dentro do viewport em 670 ms.
 ================================================================================

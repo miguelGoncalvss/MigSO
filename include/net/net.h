@@ -47,8 +47,9 @@ int  net_dhcp_connect(int verbose);
 void net_disconnect(void);
 int  net_set_static_ip(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns);
 
-// Protocolos ativos (ARP, ICMP Ping, DNS UDP/53)
+// Protocolos ativos (ARP, ICMP Ping, DNS UDP/53, envio IPv4 generico para TCP)
 int  net_arp_resolve(uint32_t target_ip, uint8_t out_mac[6], uint32_t timeout_ms);
+int  net_send_ipv4_auto(uint8_t proto, uint32_t dst_ip, const void* payload, uint16_t plen);
 int  net_ping(uint32_t target_ip, uint16_t seq, uint32_t timeout_ms, uint32_t* out_rtt_ms, uint8_t* out_ttl);
 int  net_dns_resolve(const char* hostname, uint32_t* out_ip, uint32_t timeout_ms);
 

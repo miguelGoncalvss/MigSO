@@ -260,7 +260,7 @@ void shell_autocomplete(char* buffer, int* cpos, int* blen) {
             "calc", "sync", "meminfo", "memtest", "free", "df", "uptime", "date", "time",
             "rtc", "beep", "sfx", "mute", "ps", "tasks", "top", "kill", "nice", "spawn",
             "ring3", "faultdemo", "gpfdemo", "pages", "vmm", "hwinfo", "cpuinfo",
-            "gpuinfo", "display", "res", "ifconfig", "ip", "net", "netinfo", "dhcp", "ping", "nslookup", "dns", "arp", "fw", "firewall", "privacy", "shield", "shark", "migshark", "tcpdump", "netlog", "lspci", "e820", "ahci", "lsblk", "disks", "setup", "install", "power", "mouse", "touchpad",
+            "gpuinfo", "display", "res", "ifconfig", "ip", "net", "netinfo", "dhcp", "ping", "nslookup", "dns", "arp", "fw", "firewall", "privacy", "shield", "shark", "migshark", "tcpdump", "netlog", "curl", "wget", "browser", "web", "migweb", "lspci", "e820", "ahci", "lsblk", "disks", "setup", "install", "power", "mouse", "touchpad",
             "whoami", "hostname", "history", "matrix", "snake", "gui", "desktop",
             "desenho", "paint", "version", "about", "panic", "reboot", "clear", "cls"
         };

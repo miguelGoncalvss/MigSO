@@ -197,15 +197,63 @@ static void dissect_frame(const uint8_t* frame, uint16_t len, uint8_t is_tx, uin
         }
 
         if (pkt->ip_proto == 6 && l4len >= 20) {
-            pkt->proto_tag = SHARK_FILTER_ALL;
-            strcpy(pkt->proto_name, "TCP");
             pkt->src_port = rd_be16(l4);
             pkt->dst_port = rd_be16(l4 + 2);
+            uint16_t thdr = (uint16_t)((l4[12] >> 4) * 4);
+            if (thdr < 20 || thdr > l4len) thdr = 20;
             uint8_t fl = l4[13];
-            snprintf(pkt->summary, sizeof(pkt->summary), "%u -> %u [%s%s%s%s]",
+            const uint8_t* tdata = l4 + thdr;
+            uint16_t tdlen = (uint16_t)(l4len - thdr);
+
+            // Dissector L7: HTTP / TLS 1.2 (HTTPS)
+            if (tdlen >= 5 &&
+                (strncmp((const char*)tdata, "GET ", 4) == 0 ||
+                 strncmp((const char*)tdata, "POST ", 5) == 0 ||
+                 strncmp((const char*)tdata, "HEAD ", 5) == 0 ||
+                 strncmp((const char*)tdata, "HTTP/", 5) == 0)) {
+                pkt->proto_tag = SHARK_FILTER_HTTP;
+                strcpy(pkt->proto_name, "HTTP");
+                size_t pos = 0;
+                while (pos < tdlen && pos + 1 < sizeof(pkt->summary) &&
+                       tdata[pos] != '\r' && tdata[pos] != '\n') {
+                    char c = (char)tdata[pos];
+                    pkt->summary[pos] = (c >= 32 && c <= 126) ? c : ' ';
+                    pos++;
+                }
+                pkt->summary[pos] = '\0';
+                return;
+            }
+
+            if (tdlen >= 5 && (pkt->src_port == 443 || pkt->dst_port == 443) &&
+                tdata[1] == 0x03 && tdata[2] <= 0x04 &&
+                (tdata[0] >= 0x14 && tdata[0] <= 0x17)) {
+                pkt->proto_tag = SHARK_FILTER_HTTP;
+                strcpy(pkt->proto_name, "TLS");
+                const char* rec = "Record";
+                if (tdata[0] == 0x14) rec = "ChangeCipherSpec";
+                else if (tdata[0] == 0x15) rec = "Alert";
+                else if (tdata[0] == 0x17) rec = "Application Data (Cifrado)";
+                else if (tdata[0] == 0x16 && tdlen >= 6) {
+                    uint8_t ht = tdata[5];
+                    if (ht == 1) rec = "ClientHello";
+                    else if (ht == 2) rec = "ServerHello";
+                    else if (ht == 11) rec = "Certificate";
+                    else if (ht == 12) rec = "ServerKeyExchange";
+                    else if (ht == 14) rec = "ServerHelloDone";
+                    else if (ht == 16) rec = "ClientKeyExchange";
+                    else rec = "Handshake (Cifrado/Finished)";
+                }
+                snprintf(pkt->summary, sizeof(pkt->summary), "TLSv1.2 %s (%u B)", rec, (unsigned int)tdlen);
+                return;
+            }
+
+            pkt->proto_tag = SHARK_FILTER_TCP;
+            strcpy(pkt->proto_name, "TCP");
+            snprintf(pkt->summary, sizeof(pkt->summary), "%u -> %u [%s%s%s%s%s] Len=%u",
                      pkt->src_port, pkt->dst_port,
                      (fl & 0x02) ? "SYN " : "", (fl & 0x10) ? "ACK " : "",
-                     (fl & 0x01) ? "FIN " : "", (fl & 0x04) ? "RST" : "");
+                     (fl & 0x08) ? "PSH " : "", (fl & 0x01) ? "FIN " : "",
+                     (fl & 0x04) ? "RST" : "", (unsigned int)tdlen);
             return;
         }
 
@@ -502,6 +550,7 @@ int shark_matches_filter(const shark_packet_t* pkt, int filter) {
     if (filter == SHARK_FILTER_ALL)  return 1;
     if (filter == SHARK_FILTER_DROP) return pkt->dropped ? 1 : 0;
     if (filter == SHARK_FILTER_UDP)  return (pkt->proto_tag == SHARK_FILTER_UDP || pkt->proto_tag == SHARK_FILTER_DHCP || pkt->proto_tag == SHARK_FILTER_DNS);
+    if (filter == SHARK_FILTER_TCP)  return (pkt->proto_tag == SHARK_FILTER_TCP || pkt->proto_tag == SHARK_FILTER_HTTP);
     return (pkt->proto_tag == (uint8_t)filter);
 }
 
@@ -720,6 +769,8 @@ void shark_print_list(int filter) {
         else if (p->proto_tag == SHARK_FILTER_ARP)  col = VGA_COLOR_YELLOW;
         else if (p->proto_tag == SHARK_FILTER_DHCP) col = VGA_COLOR_LIGHT_MAGENTA;
         else if (p->proto_tag == SHARK_FILTER_DNS)  col = VGA_COLOR_LIGHT_CYAN;
+        else if (p->proto_tag == SHARK_FILTER_HTTP) col = VGA_COLOR_LIGHT_GREEN;
+        else if (p->proto_tag == SHARK_FILTER_TCP)  col = VGA_COLOR_WHITE;
 
         vga_set_color(col, VGA_COLOR_BLACK);
         vga_putc(' ');
@@ -744,7 +795,7 @@ void shark_print_list(int filter) {
         vga_puts(" (nenhum pacote capturado para o filtro selecionado)\n");
     }
     vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
-    vga_puts(" Uso: shark [all|arp|icmp|dhcp|dns|drop] | shark inspect <id> | shark clear\n");
+    vga_puts(" Uso: shark [all|arp|icmp|dhcp|dns|tcp|http|drop] | shark inspect <id> | shark clear\n");
     vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
     vga_puts("===========================================================================\n");
 }

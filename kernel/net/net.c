@@ -1,5 +1,6 @@
 #include <net/net.h>
 #include <net/net_sec.h>
+#include <net/tcp.h>
 #include <drivers/e1000.h>
 #include <drivers/vga.h>
 #include <drivers/serial.h>
@@ -12,6 +13,7 @@
 #define ETH_TYPE_IPV4  0x0800
 
 #define IP_PROTO_ICMP  1
+#define IP_PROTO_TCP   6
 #define IP_PROTO_UDP   17
 
 #define ARP_OP_REQUEST 1
@@ -308,6 +310,18 @@ static uint32_t route_next_hop(uint32_t target_ip) {
     return g_net.gateway ? g_net.gateway : target_ip;
 }
 
+int net_send_ipv4_auto(uint8_t proto, uint32_t dst_ip, const void* payload, uint16_t plen) {
+    if (!g_net.connected || dst_ip == 0) return -1;
+    uint32_t nh = route_next_hop(dst_ip);
+    uint8_t dst_mac[6];
+    if (nh == g_net.gateway && g_net.gateway_mac_valid) {
+        memcpy(dst_mac, g_net.gateway_mac, 6);
+    } else if (net_arp_resolve(nh, dst_mac, 1000) != 0) {
+        return -2;
+    }
+    return send_ipv4_packet(dst_mac, proto, g_net.ip, dst_ip, payload, plen);
+}
+
 // ============================================================
 // Processamento de Pacotes Recebidos (ARP, ICMP, DHCP, DNS)
 // ============================================================
@@ -485,6 +499,8 @@ static void handle_rx_frame(const uint8_t* frame, uint16_t len) {
             } else if (sport == DNS_PORT) {
                 handle_dns_reply(udata, udlen);
             }
+        } else if (ip->protocol == IP_PROTO_TCP && ip_plen >= 20) {
+            tcp_handle_rx(ip->src_ip, ip->dst_ip, ip_payload, ip_plen);
         }
     }
 }
@@ -496,7 +512,7 @@ void net_poll(void) {
     g_net.speed_mbps  = e1000_get_speed_mbps();
     g_net.full_duplex = e1000_is_full_duplex();
 
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 32; i++) {
         int len = e1000_poll_packet(g_rx_frame, sizeof(g_rx_frame));
         if (len <= 0) break;
         handle_rx_frame(g_rx_frame, (uint16_t)len);
@@ -874,6 +890,7 @@ int net_init(void) {
     g_net.status_text = g_net.link_up ? "Link UP (aguardando DHCP)" : "Sem cabo (NO-CARRIER)";
 
     // Conecta automaticamente via DHCP no boot (igual Linux NetworkManager / dhclient)
+    tcp_init();
     if (g_net.link_up) {
         net_dhcp_connect(0);
     }

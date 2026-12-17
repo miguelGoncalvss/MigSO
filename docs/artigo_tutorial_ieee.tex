@@ -70,19 +70,19 @@ macdias@fho.edu.br}
 \maketitle
 
 \begin{abstract}
-Este artigo apresenta um tutorial completo, sequencial e fundamentado teoricamente para o projeto e a construção do migOS (v0.6), um sistema operacional monolítico educacional de 32 bits desenvolvido inteiramente do zero para a arquitetura Intel IA-32. Diferentemente de abordagens baseadas em gerenciadores de inicialização prontos ou bibliotecas hospedeiras, o roteiro detalha cada etapa desde a escrita de um bootloader próprio em dois estágios (MBR + Stage 2 com mapa de memória BIOS E820 até 4 GB e vídeo VESA VBE/EDID Widescreen Full HD $1920\times1080$) até a transição para o Modo Protegido de 32 bits, gerenciamento de memória física e virtual por paginação de dois níveis com PAT Write-Combining, alocação dinâmica de heap, multitarefa preemptiva com isolamento Ring 0/Ring 3, armazenamento IDE/SATA AHCI, instalador gráfico disco-a-disco (\textit{migOS Setup}), interface gráfica System 7, emulador de Game Boy \textit{bare-metal} e um subsistema completo de rede e segurança inspirado no Linux e no Wireshark --- compreendendo driver PCI Intel PRO/1000 (\texttt{e1000}) com DMA, pilha Ethernet/ARP/IPv4/ICMP/UDP/DHCP/DNS, firewall \textit{bare-metal} (\texttt{migFW}), ferramenta de privacidade com \textit{MAC spoofing} em hardware e modo \textit{Stealth} (\texttt{migShield}) e analisador de pacotes em camadas (\texttt{migShark}). Adicionalmente, cada etapa inclui diretrizes explícitas de portabilidade para outros hardwares (x86\_64/UEFI, NVMe, ARM e RISC-V).
+Este artigo apresenta um tutorial completo, sequencial e fundamentado teoricamente para o projeto e a construção do migOS (v0.6), um sistema operacional monolítico educacional de 32 bits desenvolvido inteiramente do zero para a arquitetura Intel IA-32. Diferentemente de abordagens baseadas em gerenciadores de inicialização prontos ou bibliotecas hospedeiras, o roteiro detalha e justifica cada decisão de engenharia desde a escrita de um bootloader próprio em dois estágios (MBR + Stage 2 com mapa de memória BIOS E820 até 4 GB e vídeo VESA VBE/EDID Widescreen Full HD $1920\times1080$) até a transição para o Modo Protegido de 32 bits, gerenciamento de memória física e virtual por paginação de dois níveis com PAT Write-Combining, alocação dinâmica de heap, multitarefa preemptiva com isolamento Ring 0/Ring 3, armazenamento IDE/SATA AHCI, instalador gráfico disco-a-disco (\textit{migOS Setup}), interface gráfica System 7, emulador de Game Boy \textit{bare-metal}, um subsistema completo de rede e segurança inspirado no Linux, no BPF e no Wireshark --- compreendendo driver PCI Intel PRO/1000 (\texttt{e1000}) com DMA, pilha Ethernet/ARP/IPv4/ICMP/UDP/DHCP/DNS/TCP, firewall (\texttt{migFW}), privacidade com \textit{MAC spoofing} em hardware (\texttt{migShield}) e analisador de pacotes em camadas (\texttt{migShark}) --- e, por fim, uma pilha \textbf{TLS 1.2 \textit{bare-metal}} (X25519 + AES-128-GCM / ChaCha20-Poly1305) acoplada a um cliente HTTP/1.1 e ao navegador web gráfico \textbf{\texttt{migBrowser}} com motor HTML, formulários e decodificador nativo de imagens BMP/PNG/GIF. Adicionalmente, cada etapa inclui diretrizes explícitas de portabilidade para outros hardwares (x86\_64/UEFI, NVMe, ARM e RISC-V).
 \end{abstract}
 
 \begin{IEEEkeywords}
-sistemas operacionais, kernel bare-metal, arquitetura x86, bootloader MBR, memória virtual, multitarefa preemptiva, driver Intel e1000, pilha TCP/IP, firewall, análise de pacotes, portabilidade de hardware
+sistemas operacionais, kernel bare-metal, arquitetura x86, bootloader MBR, memória virtual, multitarefa preemptiva, driver Intel e1000, pilha TCP/IP, TLS 1.2 bare-metal, navegador web, firewall, análise de pacotes, portabilidade de hardware
 \end{IEEEkeywords}
 
 \section{Introdução}
-O ensino de Sistemas Operacionais em cursos de graduação em Ciência da Computação e Engenharia de Computação frequentemente enfrenta uma lacuna entre a formulação teórica apresentada na literatura clássica \cite{tanenbaum2015, silberschatz2018} e a implementação concreta sobre o silício. Quando estudantes interagem apenas com chamadas de sistema de alto nível em ambientes POSIX, mecanismos vitais --- como a inicialização do processador após o sinal de \textit{Power-On Reset}, a configuração de tabelas de descritores, o chaveamento de registradores de controle da Unidade de Gerenciamento de Memória (MMU) e a comunicação direta com controladores periféricos via barramentos de entrada e saída (E/S) --- permanecem abstratos.
+O ensino de Sistemas Operacionais e Redes de Computadores em cursos de graduação em Ciência da Computação e Engenharia de Computação frequentemente enfrenta uma fragmentação curricular: mecanismos de núcleo de sistema operacional \cite{tanenbaum2015, silberschatz2018}, protocolos de comunicação em camadas \cite{kurose2021}, captura e inspeção de tráfego \cite{mccanne1993} e aplicações distribuídas como navegadores web \cite{bernerslee1994, grosskurth2005} costumam ser estudados em disciplinas estanques, apoiados em abstrações POSIX já prontas. Consequentemente, a conexão concreta entre o sinal de \textit{Power-On Reset} do processador, a configuração de tabelas de descritores e páginas da MMU, a programação de descritores DMA de uma placa de rede PCI, a negociação criptográfica TLS sobre TCP e a renderização de um documento HTML em pixels no framebuffer permanece opaca para o estudante.
 
-Para preencher essa lacuna, foi desenvolvido o \textbf{migOS}, um sistema operacional completo escrito em Assembly NASM e C (\textit{freestanding} GNU99), cujo código-fonte integral encontra-se disponível publicamente no repositório oficial do projeto no GitHub (\url{https://github.com/miguelGoncalvss/MigSO}).
+Para preencher essa lacuna de forma integrada e verificável, foi desenvolvido o \textbf{migOS}, um sistema operacional completo escrito em Assembly NASM e C (\textit{freestanding} GNU99), sem GRUB, sem biblioteca C hospedeira e sem dependências externas, cujo código-fonte integral encontra-se disponível publicamente no repositório oficial do projeto no GitHub (\url{https://github.com/miguelGoncalvss/MigSO}) \cite{migosrepo}. O projeto evoluiu de forma incremental ao longo de doze etapas arquiteturais, partindo de um setor de boot de 512 bytes até atingir um ambiente operacional capaz de executar em computadores físicos x86 e emuladores QEMU com vídeo Full HD, instalação persistente em disco, segurança de rede ativa e navegação real na Web via HTTPS.
 
-O objetivo deste documento é servir como um guia passo a passo rigoroso para que qualquer estudante ou pesquisador que disponha do mesmo ambiente de hardware descrito na Seção~II consiga reproduzir integralmente o sistema operacional. Mais importante ainda, reconhecendo a diversidade de plataformas computacionais atuais, todas as etapas deste tutorial incluem uma subseção específica de \textbf{Portabilidade e Adaptação de Hardware}, indicando exatamente quais manuais (\textit{datasheets}) consultar e quais estruturas ou arquivos do código-fonte devem ser modificados para transpor o projeto para computadores reais modernos (x86\_64 com UEFI, discos AHCI/NVMe, vídeo GOP) ou sistemas embarcados baseados em arquiteturas RISC (como ARM no Raspberry Pi e RISC-V).
+O objetivo deste documento é servir simultaneamente como um tutorial técnico reprodutível e um registro fundamentado das decisões de arquitetura adotadas em cada camada do sistema. Mais importante ainda, reconhecendo a diversidade de plataformas computacionais atuais, todas as etapas deste tutorial incluem uma subseção específica de \textbf{Portabilidade e Adaptação de Hardware}, indicando exatamente quais manuais (\textit{datasheets}) consultar e quais estruturas ou arquivos do código-fonte devem ser modificados para transpor o projeto para computadores reais modernos (x86\_64 com UEFI, discos AHCI/NVMe, vídeo GOP, controladores Realtek/VirtIO) ou sistemas embarcados baseados em arquiteturas RISC (como ARM no Raspberry Pi e RISC-V).
 
 \section{Especificação do Hardware de Referência e Ambiente de Construção}
 
@@ -102,9 +102,9 @@ Todo o código do migOS foi projetado para operar sobre uma arquitetura compatí
 \midrule
 Processador (CPU) & Intel IA-32 (i686) & Modos 16-bit e 32-bit (Rings 0--3) \\
 \addlinespace[2pt]
-Memória RAM & 64 MB SDRAM & Físico \texttt{0x00000000}--\texttt{0x03FFFFFF} \\
+Memória RAM & 256 MB SDRAM (até 4 GB) & Mapa físico via BIOS \texttt{INT 15h E820h} \\
 \addlinespace[2pt]
-Firmware Boot & BIOS Legacy PC & MBR de 512 B em \texttt{0x7C00}, \texttt{INT 0x13} \\
+Firmware Boot & BIOS Legacy PC & MBR (LBA 0) + Stage 2 (LBAs 1--8) \\
 \addlinespace[2pt]
 Interrupções & Dual Intel 8259A PIC & Master \texttt{0x20/21}, Slave \texttt{0xA0/A1} \\
 \addlinespace[2pt]
@@ -112,11 +112,13 @@ Temporizador & Intel 8254 PIT & Base 1.193.180 Hz, Portas \texttt{0x40--0x43} \\
 \addlinespace[2pt]
 Relógio (RTC) & Motorola MC146818 & Portas CMOS \texttt{0x70} (Índ.) e \texttt{0x71} (Dados) \\
 \addlinespace[2pt]
-Entrada PS/2 & Intel 8042 PS/2 & Portas \texttt{0x60} e \texttt{0x64}, IRQ1 e IRQ12 \\
+Entrada PS/2 & Intel 8042 PS/2 & Portas \texttt{0x60/64}, IRQ1/12, TouchPad \\
 \addlinespace[2pt]
-Armazenam. & ATA/IDE PIO 28-bit & Canal Primário: Portas \texttt{0x1F0--0x1F7} \\
+Armazenam. & ATA/IDE e SATA AHCI & Portas \texttt{0x1F0--1F7} e PCI \texttt{BAR5} DMA \\
 \addlinespace[2pt]
-Vídeo Gráfico & Bochs/QEMU BGA & PCI \texttt{0x1234:0x1111}, Portas \texttt{0x01CE/CF} \\
+Vídeo Gráfico & VESA VBE / BGA + EDID & PCI \texttt{0x1234:0x1111}, LFB 32-bit + PAT WC \\
+\addlinespace[2pt]
+Placa de Rede & Intel PRO/1000 (\texttt{e1000}) & PCI \texttt{0x8086:0x100E}, MMIO \texttt{BAR0} + DMA \\
 \addlinespace[2pt]
 Áudio Sistema & PC Speaker + PIT 2 & Porta \texttt{0x61} e Canal 2 (\texttt{0x42}) \\
 \bottomrule
@@ -594,7 +596,7 @@ Na v0.6, a barra de menus superior da GUI (\texttt{kernel/gui/gui.c}) passou a c
 \section{Etapa 11: Subsistema de Rede Bare-Metal (\texttt{e1000} + TCP/IP), Firewall (\texttt{migFW}), Privacidade (\texttt{migShield}) e Análise de Pacotes (\texttt{migShark})}
 
 \subsection{Fundamentação Teórica e Driver PCI Intel PRO/1000 (\texttt{e1000.c})}
-A comunicação em rede representa uma das camadas mais complexas de um sistema operacional, pois envolve a programação direta de controladores PCI com acesso direto à memória (DMA) combinada ao encapsulamento rigoroso de protocolos padronizados pelas RFCs da Internet \cite{intel_e1000, rfc791, rfc2131}. Inspirado no modelo de subsistema de rede do Linux (\texttt{drivers/net/ethernet/intel/e1000}), o migOS implementa o driver completo da placa \textbf{Intel PRO/1000 MT (\texttt{82540EM}, PCI \texttt{0x8086:0x100E})} em \texttt{kernel/drivers/net/e1000.c}:
+A comunicação em rede representa uma das camadas mais complexas de um sistema operacional, pois exige conciliar a programação direta de controladores PCI com acesso direto à memória (DMA) ao encapsulamento em camadas da arquitetura TCP/IP formalizado pela literatura de redes e pelas RFCs da Internet \cite{kurose2021, intel_e1000, rfc791, rfc2131}. Inspirado no modelo de subsistema de rede do Linux (\texttt{drivers/net/ethernet/intel/e1000}), o migOS implementa o driver completo da placa \textbf{Intel PRO/1000 MT (\texttt{82540EM}, PCI \texttt{0x8086:0x100E})} em \texttt{kernel/drivers/net/e1000.c}:
 
 \begin{enumerate}
     \item \textbf{Enumeração PCI e MMIO sem Cache}: o scanner PCI (\texttt{pci.c}) localiza dispositivos da classe de rede (\texttt{Class 0x02}), ativa \textit{Bus Mastering} e mapeia o \texttt{BAR0} (128 KB) via \texttt{vmm\_ioremap} com a flag \texttt{VMM\_PAGE\_CACHE\_DISABLE} para acesso determinístico aos registradores de controle.
@@ -634,12 +636,14 @@ A Fig.~\ref{fig:net_cli} demonstra a detecção automática da placa Intel \text
 \end{figure}
 
 \subsection{Firewall (\texttt{migFW}), Privacidade (\texttt{migShield}) e Analisador de Pacotes (\texttt{migShark})}
-Para dotar o sistema de defesa ativa, mascaramento de identidade na rede local e inspeção profunda de tráfego, foi implementado o módulo \texttt{kernel/net/net\_sec.c} conectado aos ganchos \texttt{net\_sec\_inspect\_rx()} e \texttt{net\_sec\_inspect\_tx()} em cada quadro Ethernet:
+A concepção de leitores, filtros e analisadores de tráfego diretamente no núcleo fundamenta-se em dois marcos clássicos da engenharia de redes: (i) a arquitetura \textbf{BSD Packet Filter (BPF)} de McCanne e Jacobson \cite{mccanne1993}, que demonstrou a eficiência de interceptar e filtrar quadros no ponto mais próximo do driver de interface de rede, evitando cópias desnecessárias e permitindo decisões determinísticas em linha; e (ii) a arquitetura de dissecação em camadas \textbf{EPAN} do \textbf{Wireshark} \cite{wireshark2026}, que desacopla a captura bruta de quadros Ethernet da interpretação hierárquica de protocolos L2/L3/L4/L7 e da visualização hexadecimal.
+
+Aplicando esses princípios ao migOS, o módulo \texttt{kernel/net/net\_sec.c} conecta-se diretamente aos ganchos \texttt{net\_sec\_inspect\_rx()} e \texttt{net\_sec\_inspect\_tx()} executados em cada quadro Ethernet antes da entrega à pilha ou do despacho ao anel DMA:
 
 \begin{itemize}
-    \item \textbf{Firewall \texttt{migFW} (estilo \texttt{iptables}/\texttt{ufw})}: suporta modos \texttt{OFF}, \texttt{BALANCED} e \texttt{STRICT}, até 16 regras dinâmicas (\texttt{ALLOW}/\texttt{DROP} por direção, protocolo e IP), contadores por regra, log circular de bloqueios e \textbf{proteção Anti-ARP Spoofing}, que trava o par \texttt{Gateway IP $\leftrightarrow$ MAC} após o DHCP e descarta tentativas de falsificação na LAN.
-    \item \textbf{Privacidade \texttt{migShield}}: realiza \textbf{\textit{MAC Address Spoofing} real em hardware} --- gerando um MAC unicast localmente administrado (bit \texttt{0x02}), reprogramando os registradores \texttt{RAL0/RAH0} da \texttt{e1000} e renovando o DHCP ---, além de \textbf{Modo Stealth} (bloqueio silencioso de pings de entrada + randomização de \texttt{IP ID} contra \textit{fingerprinting}), \textbf{\textit{Hostname Cloaking}} (omissão da \textit{Option 12} no DHCP), seleção de \textbf{DNS Privado} (\texttt{1.1.1.1} Cloudflare / \texttt{9.9.9.9} Quad9), \textbf{Modo Pânico} e persistência em \texttt{/system.cfg}.
-    \item \textbf{Analisador \texttt{migShark} (modelo Wireshark)}: inspirado na arquitetura de \textit{dissectors} em camadas do Wireshark \cite{wireshark2026}, captura até 64 quadros brutos em anel circular, aplica filtros por protocolo (\texttt{ALL}, \texttt{ARP}, \texttt{ICMP}, \texttt{DHCP}, \texttt{DNS}, \texttt{DROP}) e apresenta tanto no Terminal (\texttt{shark} / \texttt{shark inspect <id>}) quanto na GUI em 3 painéis a lista colorida, a árvore decodificada (\texttt{Frame $\rightarrow$ Ethernet II $\rightarrow$ IPv4 $\rightarrow$ L4/L7}) e o \textit{Hex + ASCII Payload Inspector}.
+    \item \textbf{Firewall \texttt{migFW} (estilo \texttt{iptables}/\texttt{ufw})}: suporta modos \texttt{OFF}, \texttt{BALANCED} e \texttt{STRICT}, até 16 regras dinâmicas (\texttt{ALLOW}/\texttt{DROP} por direção, protocolo --- incluindo \texttt{TCP} --- e IP), contadores por regra, log circular de bloqueios e \textbf{proteção Anti-ARP Spoofing}, que trava o par \texttt{Gateway IP $\leftrightarrow$ MAC} após o DHCP e descarta tentativas de falsificação na LAN.
+    \item \textbf{Privacidade \texttt{migShield}}: realiza \textbf{\textit{MAC Address Spoofing} real em hardware} --- gerando um MAC unicast localmente administrado (bit \texttt{0x02}), reprogramando os registradores \texttt{RAL0/RAH0} da \texttt{e1000} e renovando o DHCP ---, além de \textbf{Modo Stealth} (bloqueio silencioso de pings de entrada + randomização de \texttt{IP ID} contra \textit{fingerprinting}), \textbf{\textit{Hostname Cloaking}} (omissão da \textit{Option 12} no DHCP e \textit{User-Agent} genérico no navegador), seleção de \textbf{DNS Privado} (\texttt{1.1.1.1} Cloudflare / \texttt{9.9.9.9} Quad9), \textbf{Modo Pânico} e persistência em \texttt{/system.cfg}.
+    \item \textbf{Analisador \texttt{migShark} (modelo BPF/Wireshark)}: captura até 64 quadros brutos em anel circular, aplica filtros por protocolo (\texttt{ALL}, \texttt{ARP}, \texttt{ICMP}, \texttt{DHCP}, \texttt{DNS}, \texttt{TCP}, \texttt{HTTP/TLS} e \texttt{DROP}) e apresenta tanto no Terminal (\texttt{shark} / \texttt{shark inspect <id>}) quanto na GUI em 3 painéis a lista colorida, a árvore decodificada (\texttt{Frame $\rightarrow$ Ethernet II $\rightarrow$ IPv4 $\rightarrow$ TCP/UDP $\rightarrow$ HTTP/TLS/DHCP/DNS}) e o \textit{Hex + ASCII Payload Inspector}.
 \end{itemize}
 
 As Figs.~\ref{fig:shark_cli}, \ref{fig:gui_fw}, \ref{fig:gui_priv} e~\ref{fig:gui_shark} documentam um teste integrado completo: após o boot inicial (\texttt{10.0.2.15}), o comando \texttt{privacy mac random} reprogramou a placa \texttt{e1000} para o MAC mascarado \texttt{22:ba:04:e4:b6:ca}, fazendo o servidor DHCP reconhecê-la como um novo dispositivo e atribuir um novo endereço IP (\texttt{10.0.2.16}); em seguida, a regra \texttt{fw add drop out icmp} bloqueou efetivamente o pacote \texttt{\#13 DROP ICMP}, cujo cabeçalho Ethernet (já com o MAC mascarado), o \texttt{IP ID} randomizado (\texttt{0x0dd9}) e os bytes brutos foram dissecados em tempo real no \texttt{migShark}.
@@ -680,8 +684,53 @@ Em computadores reais ou ambientes virtualizados com outros controladores de red
     \item \textbf{Plataformas ARM (Raspberry Pi)}: usar o controlador Gigabit Ethernet integrado (\textit{GENET} ou \textit{SMSC9514} USB-Ethernet) mapeado via \textit{Device Tree}.
 \end{itemize}
 
-\subsection{Avaliação Experimental e Métricas Quantitativas (v0.6)}
-Para validar empiricamente o comportamento do migOS v0.6 completo (47 módulos C + 5 arquivos Assembly), foram coletadas métricas reais de compilação, memória E820, vídeo Full HD, disco e rede no ambiente de referência (QEMU x86 com 256 MB de RAM, VGA EDID $1920\times1080$ com 32 MB VRAM, PIT 100 Hz, discos IDE e NIC Intel \texttt{e1000}). A Tabela~\ref{tab:metricas} sintetiza os resultados obtidos.
+\section{Etapa 12: Transporte TCP, Criptografia TLS 1.2 Bare-Metal, HTTP/1.1 e Navegador Web (\texttt{migBrowser})}
+
+\subsection{Justificativa Arquitetural: Da Camada IP à Web Moderna}
+Com a conectividade IPv4/UDP/DNS estabelecida na Etapa~11, o próximo salto arquitetural consiste em permitir que o migOS acesse diretamente a World Wide Web \cite{bernerslee1994}. Essa evolução exige resolver três desafios encadeados: (1) entrega confiável orientada a fluxo via \textbf{TCP} \cite{rfc793, kurose2021}; (2) confidencialidade e autenticidade exigidas pela quase totalidade dos servidores contemporâneos via \textbf{HTTPS / TLS 1.2} \cite{rfc5246}; e (3) interpretação de semântica \textbf{HTTP/1.1} \cite{rfc9110}, HTML e imagens em uma interface gráfica responsiva alinhada à \textbf{Arquitetura de Referência para Navegadores Web} proposta por Grosskurth e Godfrey \cite{grosskurth2005}.
+
+\subsection{Pilha TCP (RFC 793) e Cliente HTTP/1.1 (\texttt{tcp.c} e \texttt{http.c})}
+O módulo \texttt{kernel/net/tcp.c} implementa a máquina de estados TCP (\texttt{SYN\_SENT}, \texttt{ESTABLISHED}, \texttt{FIN\_WAIT\_1/2}, \texttt{CLOSE\_WAIT}, \texttt{LAST\_ACK} e \texttt{TIME\_WAIT}) sobre até quatro conexões simultâneas, incluindo \textit{handshake} de três vias com negociação de MSS (1.380 bytes), \textit{checksum} sobre pseudo-cabeçalho IPv4, buffer circular de recepção de 64 KB por \textit{socket} no KHeap, fila de reordenação para segmentos fora de ordem (\textit{out-of-order}) e retransmissão por \textit{timeout} calibrada pelo PIT 100 Hz \cite{rfc793}.
+
+Sobre o transporte TCP/TLS opera \texttt{kernel/net/http.c} \cite{rfc9110}, fornecendo parser e resolvedor de URLs relativas, requisições \texttt{GET} e \texttt{POST} (para formulários de busca), redirecionamentos automáticos \texttt{3xx} (incluindo promoção transparente \texttt{http://} $\rightarrow$ \texttt{https://}), decodificação \texttt{Transfer-Encoding: chunked} e um descompressor \textbf{RFC 1951 (\texttt{inflate}/\texttt{zlib}/\texttt{gzip})} em C puro. No terminal, a mesma infraestrutura alimenta os comandos \texttt{curl} e \texttt{wget}, enquanto o \texttt{migShark} passa a dissecar registros TCP, HTTP e TLS ao vivo.
+
+\subsection{TLS 1.2 Bare-Metal (\texttt{tls.c}): Justificativa das Escolhas Criptográficas}
+Em sistemas convencionais, o suporte a HTTPS delega-se a bibliotecas de vários megabytes (como OpenSSL ou mbedTLS) dependentes de POSIX e alocação complexa. No migOS, diante do teto compacto de 480 KB do binário do kernel (preservando intacto o layout do MIGFS em LBA 1025), optou-se por projetar uma implementação \textbf{TLS 1.2 \textit{bare-metal} completa} em apenas $\approx 20\text{ KB}$ compilados (\texttt{kernel/net/tls.c}), priorizando primitivas modernas, compactas e imunes a ataques de \textit{padding}:
+\begin{itemize}
+    \item \textbf{Função Hash e Derivação (RFC 5246)}: \texttt{SHA-256}, \texttt{HMAC-SHA256}, \texttt{TLS 1.2 PRF-SHA256} e gerador CSPRNG semeado em \texttt{RDTSC} + PIT + MAC/IP \cite{rfc5246}.
+    \item \textbf{Acordo de Chaves Efêmero X25519 (RFC 7748)}: aritmética em tempo constante sobre Curve25519 (\textit{named group} \texttt{0x001D}), reduzindo drasticamente o código necessário frente a curvas legadas e garantindo \textit{Forward Secrecy} \cite{rfc7748}.
+    \item \textbf{Cifras AEAD Modernas (RFC 5288 e RFC 8439)}: suporte nativo a \textbf{AES-128-GCM} (\texttt{0xC02F}/\texttt{0xC02B}) \cite{rfc5288} e \textbf{ChaCha20-Poly1305} (\texttt{0xCCA8}/\texttt{0xCCA9}) \cite{rfc8439}, cobrindo praticamente a totalidade dos provedores web atuais (Cloudflare, Fastly, Google, Apache/Nginx).
+    \item \textbf{SNI, Extended Master Secret e X.509 ASN.1}: envio da extensão \textit{Server Name Indication} (\texttt{0x0000}), negociação de \textit{Extended Master Secret} (\texttt{0x0017}) e extração do \textit{Common Name (CN)} e do Emissor (\textit{Issuer}) diretamente do certificado DER do servidor.
+\end{itemize}
+
+\subsection{Arquitetura do Navegador \texttt{migBrowser} e Decodificador de Imagens}
+Seguindo a decomposição modular descrita por Grosskurth e Godfrey \cite{grosskurth2005}, o \textbf{\texttt{migBrowser}} separa claramente cinco subsistemas: (1) \textbf{Interface de Usuário} (\texttt{app\_browser.c}) com até 4 abas, histórico Voltar/Avançar, barra de URL editável, cadeado clicável \texttt{HTTPS} exibindo cifra e certificado X.509, modo \textit{View Source} (\texttt{Src}) e botão \texttt{Save}; (2) \textbf{Motor de Renderização e Layout} (\texttt{browser\_html.c}), com parser HTML tolerante, normalização UTF-8/entidades, layout em fluxo (\texttt{h1}--\texttt{h4}, \texttt{p}, \texttt{ul/li}, \texttt{code}, \texttt{blockquote}, links relativos clicáveis) e formulários interativos (\texttt{<form>}, \texttt{<input>}, \texttt{<submit>}); (3) \textbf{Decodificador Nativo de Imagens} (\texttt{browser\_img.c}) para \textbf{BMP}, \textbf{GIF (LZW)} e \textbf{PNG} (RGB/RGBA/Gray/Palette com todos os 5 filtros de scanline, \textbf{reutilizando o mesmo núcleo \texttt{inflate} de \texttt{http.c}} para economizar espaço no kernel); (4) \textbf{Rede} (\texttt{tcp.c}/\texttt{tls.c}/\texttt{http.c}) integrada ao \texttt{migFW}/\texttt{migShield}; e (5) \textbf{Persistência} de favoritos (\texttt{/bookmarks.cfg}) e páginas salvas (\texttt{/web\_page.html}) no MIGFS.
+
+As Figs.~\ref{fig:browser_home}, \ref{fig:browser_https} e~\ref{fig:browser_png} comprovam a execução ponta-a-ponta no QEMU conectado à Internet real: o carregamento da página inicial \texttt{about:home}, a abertura de \texttt{https://example.com} em \textbf{180 ms} com cifra \texttt{ECDHE-ECDSA-AES128-GCM} (certificado emitido por \textit{Cloudflare TLS Issuing ECC CA 3}) e a decodificação pixel-a-pixel de uma imagem PNG $100\times100$ baixada via HTTPS de \texttt{https://httpbin.org/image/png} em \textbf{670 ms}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/31_browser_home.png}
+\caption{Navegador gráfico \textit{migBrowser v0.6} em execução sobre a GUI System 7 exibindo a página inicial \texttt{about:home}, barra de abas, barra de favoritos persistentes (MIGFS), formulários de pesquisa HTTPS/HTTP, links clicáveis e o ícone \textit{migWeb} no desktop.}
+\label{fig:browser_home}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/32_browser_https_example.png}
+\caption{Acesso real a \texttt{https://example.com} pelo \textit{migBrowser} sobre a pilha \textbf{TCP + TLS 1.2 bare-metal} em 180 ms, exibindo o cadeado verde \texttt{HTTPS} e a barra de status \texttt{HTTPS TLS1.2 200 | 577 B | 180 ms | ECDHE-ECDSA-AES128-GCM}.}
+\label{fig:browser_https}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{Prints/33_browser_https_png.png}
+\caption{Validação do decodificador nativo de imagens PNG (RFC 2083 + \texttt{inflate} zlib + filtros Paeth/Sub/Up/Avg + \textit{alpha blending}) sobre TLS 1.2 bare-metal: PNG $100\times100$ (8.090 B) baixado de \texttt{https://httpbin.org/image/png} e renderizado em 32-bit True Color em 670 ms.}
+\label{fig:browser_png}
+\end{figure}
+
+\subsection{Avaliação Experimental e Métricas Quantitativas (v0.6 Completa)}
+Para validar empiricamente o comportamento do migOS v0.6 completo (53 módulos C + 5 arquivos Assembly), foram coletadas métricas reais de compilação, memória E820, vídeo Full HD, disco, rede, TLS 1.2 e navegador no ambiente de referência (QEMU x86 com 256 MB de RAM, VGA EDID com 32 MB VRAM, PIT 100 Hz, discos IDE e NIC Intel \texttt{e1000} conectada à Internet real). A Tabela~\ref{tab:metricas} sintetiza os resultados obtidos.
 
 \begin{table}[!htbp]
 \caption{Métricas Quantitativas e Consumo de Recursos do migOS v0.6}
@@ -692,7 +741,7 @@ Para validar empiricamente o comportamento do migOS v0.6 completo (47 módulos C
 \toprule
 \textbf{Métrica / Cenário Avaliado} & \textbf{Valor Medido no Sistema} \\
 \midrule
-Tamanho do Kernel (\texttt{kernel.bin}, 47 mód. C) & $298.164\text{ B}$ ($\approx 291,2\text{ KB}$ / lim. $480\text{ KB}$) \\
+Tamanho do Kernel (\texttt{kernel.bin}, 53 mód. C) & $378.484\text{ B}$ ($\approx 369,6\text{ KB}$ / lim. $480\text{ KB}$) \\
 \addlinespace[2pt]
 Endereço de carga do Kernel (Stage 2) & \texttt{0x00100000} (1 MB, sem teto de 640 KB) \\
 \addlinespace[2pt]
@@ -710,26 +759,30 @@ Taxa de quadros no Emulador Game Boy & $60\text{ FPS}$ ($70.224$ ciclos CPU/quad
 \addlinespace[2pt]
 Link Ethernet PCI (\texttt{Intel 82540EM}) & $1000\text{ Mbps}$ Full-Duplex (32 RX + 8 TX DMA) \\
 \addlinespace[2pt]
-Negociação DHCP 4-way + ARP Gateway & Automática no boot (\texttt{10.0.2.15} / \texttt{10.0.2.2}) \\
-\addlinespace[2pt]
 Latência ICMP \texttt{ping} ao Gateway & $< 10\text{ ms}$ (3/3 recebidos, $0\%$ perda) \\
 \addlinespace[2pt]
 \textit{MAC Spoofing} + Novo Lease DHCP & $100\%$ efetivo (\texttt{10.0.2.15} $\rightarrow$ \texttt{10.0.2.16}) \\
 \addlinespace[2pt]
 Filtragem Firewall (\texttt{migFW}) & $100\%$ de bloqueio nas regras (\texttt{DROP} + log) \\
+\addlinespace[2pt]
+HTTPS \texttt{example.com} (TLS 1.2 + X25519) & $180\text{ ms}$ (\texttt{ECDHE-ECDSA-AES128-GCM}, 577 B) \\
+\addlinespace[2pt]
+Download + Decoder PNG via HTTPS & $670\text{ ms}$ ($100\times100$, 8.090 B, \texttt{httpbin.org}) \\
 \bottomrule
 \end{tabular}
 \label{tab:metricas}
 \end{center}
 \end{table}
 
-Os resultados da Tabela~\ref{tab:metricas} comprovam a escalabilidade da arquitetura: com apenas $291,2\text{ KB}$ de binário compilado (0 erros e 0 alertas), o migOS executa simultaneamente paginação de dois níveis com PAT WC, framebuffer Full HD de $8,1\text{ MB}$, instalação disco-a-disco verificada, seis janelas gráficas concorrentes e pilha de rede Gigabit com firewall, mascaramento de hardware e inspeção de pacotes em tempo real.
+Os resultados da Tabela~\ref{tab:metricas} comprovam a eficiência e a escalabilidade da arquitetura: com apenas $369,6\text{ KB}$ de binário compilado (0 erros e 0 alertas, preservando $\approx 113\text{ KB}$ livres), o migOS reúne em um único núcleo \textit{freestanding} paginação com PAT WC, framebuffer Full HD, instalador disco-a-disco, seis janelas gráficas concorrentes, firewall, mascaramento de MAC em hardware, analisador de pacotes e navegação real sobre HTTPS/TLS 1.2 com decodificação nativa de imagens.
 
 \subsection{Matriz Resumo de Portabilidade entre Arquiteturas}
 Como guia rápido de consulta para a adaptação do migOS a outros ambientes de hardware, a Tabela~\ref{tab:portabilidade} sintetiza quais arquivos do repositório \cite{migosrepo, osdev2026} devem ser modificados e quais tecnologias equivalentes devem ser adotadas em cada plataforma.
 
-\section{Conclusão}
-A construção do \textbf{migOS} a partir de um setor de inicialização em branco até a versão v0.6 --- culminando em suporte a monitores Full HD via EDID, instalador gráfico disco-a-disco, pilha de rede \textit{bare-metal} sobre Intel \texttt{e1000}, firewall \texttt{migFW}, privacidade \texttt{migShield} e analisador de pacotes \texttt{migShark} --- demonstra que os conceitos clássicos de Sistemas Operacionais e Redes de Computadores tornam-se concretos e verificáveis quando implementados diretamente sobre o hardware. Ao separar rigorosamente os mecanismos dependentes da arquitetura x86 (concentrados em \texttt{boot/}, \texttt{kernel/arch/i386/} e nos drivers físicos de vídeo, disco e rede) das políticas de alto nível do sistema operacional (gerência de memória, escalonamento, MIGFS, firewall, privacidade, GUI e aplicações), o projeto consolida um arcabouço modular completo pronto para estudo, extensão e portabilidade entre plataformas.
+\section{Conclusão e Trabalhos Futuros}
+A construção do \textbf{migOS} a partir de um setor de inicialização de 512 bytes até a versão v0.6 --- culminando em suporte a monitores Full HD via EDID, instalador gráfico disco-a-disco, pilha de rede \textit{bare-metal} sobre Intel \texttt{e1000}, firewall \texttt{migFW}, privacidade \texttt{migShield}, analisador de pacotes \texttt{migShark}, pilha criptográfica \textbf{TLS 1.2 \textit{bare-metal}} e o navegador gráfico \textbf{\texttt{migBrowser}} --- demonstra que os conceitos clássicos de Sistemas Operacionais, Redes de Computadores e Engenharia Web tornam-se concretos, auditáveis e mensuráveis quando implementados diretamente sobre o hardware. Ao separar rigorosamente os mecanismos dependentes da arquitetura x86 (concentrados em \texttt{boot/}, \texttt{kernel/arch/i386/} e nos drivers físicos de vídeo, disco e rede) das políticas independentes de plataforma (gerência de memória, escalonamento, MIGFS, protocolos TCP/TLS/HTTP, segurança e motor HTML/GUI), o projeto consolida um arcabouço modular pronto para estudo e portabilidade.
+
+Como \textbf{trabalhos futuros}, destacam-se: (i) a evolução para suporte a TLS 1.3 e decodificação JPEG no \texttt{migBrowser}; (ii) o desenvolvimento de drivers nativos Realtek \texttt{RTL8168} e \texttt{virtio-net}; e (iii) o projeto de um motor de busca próprio (\textbf{\texttt{migSearch}}) baseado em rastreador web (\textit{crawler}), índice invertido e ranqueamento probabilístico BM25/TF-IDF segundo os fundamentos de Recuperação da Informação de Manning, Raghavan e Schütze \cite{manning2008}, reduzindo a dependência de buscadores externos.
 
 \section*{Agradecimentos}
 O autor agradece ao orientador Prof. Dr. Maurício Acconcia Dias e ao curso de Engenharia da Computação da FHO --- Fundação Hermínio Ometto pelo incentivo, orientação acadêmica e sugestão de estruturação deste trabalho no formato de tutorial técnico e guia de portabilidade entre plataformas.
@@ -737,11 +790,22 @@ O autor agradece ao orientador Prof. Dr. Maurício Acconcia Dias e ao curso de E
 \begin{thebibliography}{00}
 \bibitem{tanenbaum2015} A. S. Tanenbaum and H. Bos, \textit{Modern Operating Systems}, 4th ed. Upper Saddle River, NJ, USA: Pearson Prentice Hall, 2015.
 \bibitem{silberschatz2018} A. Silberschatz, P. B. Galvin, and G. Gagne, \textit{Operating System Concepts}, 10th ed. Hoboken, NJ, USA: Wiley, 2018.
+\bibitem{kurose2021} J. F. Kurose and K. W. Ross, \textit{Computer Networking: A Top-Down Approach}, 8th ed. Boston, MA, USA: Pearson, 2021.
 \bibitem{intel2023} Intel Corporation, \textit{Intel 64 and IA-32 Architectures Software Developer's Manual, Volume 3A: System Programming Guide, Part 1}, Order Number 253668, 2023.
 \bibitem{intel_e1000} Intel Corporation, \textit{PCI/PCI-X Family of Gigabit Ethernet Controllers Software Developer's Manual (82540EP/EM, 82545GM/EM)}, Rev. 4.0, 2009.
-\bibitem{rfc791} J. Postel, ``Internet Protocol (IPv4) / Internet Control Message Protocol (ICMP),'' IETF RFC 791 \& RFC 792, 1981.
-\bibitem{rfc2131} R. Droms, ``Dynamic Host Configuration Protocol (DHCP),'' IETF RFC 2131, 1997.
+\bibitem{mccanne1993} S. McCanne and V. Jacobson, ``The BSD Packet Filter: A New Architecture for User-level Packet Capture,'' in \textit{Proc. USENIX Winter 1993 Conf.}, San Diego, CA, USA, Jan. 1993, pp. 259--269.
 \bibitem{wireshark2026} Wireshark Foundation, ``Wireshark Developer's Guide --- Packet Dissection Architecture (EPAN),'' 2026. [Online]. Available: https://www.wireshark.org/docs/wsdg\_html\_chunked/
+\bibitem{rfc791} J. Postel, ``Internet Protocol (IPv4) / Internet Control Message Protocol (ICMP),'' IETF RFC 791 \& RFC 792, Sep. 1981.
+\bibitem{rfc793} J. Postel, ``Transmission Control Protocol,'' IETF RFC 793, Sep. 1981.
+\bibitem{rfc2131} R. Droms, ``Dynamic Host Configuration Protocol (DHCP),'' IETF RFC 2131, Mar. 1997.
+\bibitem{rfc5246} T. Dierks and E. Rescorla, ``The Transport Layer Security (TLS) Protocol Version 1.2,'' IETF RFC 5246, Aug. 2008.
+\bibitem{rfc5288} J. Salowey, A. Choudhury, and D. McGrew, ``AES Galois Counter Mode (GCM) Cipher Suites for TLS,'' IETF RFC 5288, Aug. 2008.
+\bibitem{rfc7748} A. Langley, M. Hamburg, and S. Turner, ``Elliptic Curves for Security,'' IETF RFC 7748, Jan. 2016.
+\bibitem{rfc8439} Y. Nir and A. Langley, ``ChaCha20 and Poly1305 for IETF Protocols,'' IETF RFC 8439, Jun. 2018.
+\bibitem{rfc9110} R. Fielding, M. Nottingham, and J. Reschke, Eds., ``HTTP Semantics,'' IETF STD 97 / RFC 9110, Jun. 2022.
+\bibitem{bernerslee1994} T. Berners-Lee, R. Cailliau, A. Luotonen, H. F. Nielsen, and A. Secret, ``The World-Wide Web,'' \textit{Commun. ACM}, vol. 37, no. 8, pp. 76--82, Aug. 1994.
+\bibitem{grosskurth2005} A. Grosskurth and M. W. Godfrey, ``A Reference Architecture for Web Browsers,'' in \textit{Proc. 21st IEEE Int. Conf. Softw. Maint. (ICSM)}, Budapest, Hungary, Sep. 2005, pp. 661--664.
+\bibitem{manning2008} C. D. Manning, P. Raghavan, and H. Schütze, \textit{Introduction to Information Retrieval}. Cambridge, U.K.: Cambridge Univ. Press, 2008.
 \bibitem{osdev2026} OSDev Community, ``OSDev.org Wiki --- Expanded Main Page and Hardware Specifications,'' 2026. [Online]. Available: https://wiki.osdev.org/
 \bibitem{peanutgb} M. S. Delahoz, ``Peanut-GB: Single-header Nintendo Game Boy Emulator Library in C99,'' GitHub Repository, 2024.
 \bibitem{migosrepo} M. Pereira, ``migOS --- Sistema Operacional Educacional Bare-Metal x86 (IA-32),'' GitHub Repository, 2026. [Online]. Available: https://github.com/miguelGoncalvss/MigSO
