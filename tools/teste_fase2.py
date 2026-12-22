@@ -11,8 +11,14 @@ import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import comum
 from comum import (CONFIG, DADOS, PASTA, SETOR, SUPERBLOCO, TABELA, acrescenta, comando, conteudo, copia,
-                   defeitos, fim_dos_dados, le, principal, tabela, vm)
+                   defeitos, fim_dos_dados, le, principal, tabela)
+
+
+def vm(nome, img=None, extra=(), **kw):
+    """o QEMU reserva 1 GB por maquina para o tradutor. Aqui ha ate 8 juntas, e 64 MB sobram para o migOS"""
+    return comum.vm(nome, img, extra=(*extra, "-accel", "tcg,tb-size=64"), **kw)
 
 
 def drive(no):
@@ -41,7 +47,7 @@ def tempo_de_gravacao(r):
         v.boot()
         for nome in ("com", "sem"):
             if nome == "sem":
-                comando(v, "rm pokemon.gb")
+                comando(v, "rm dados.bin")
             us = []
             for _ in range(3):
                 m = re.search(r"media (\d+) us, max (\d+) us, (\d+) erros", comando(v, "bench fs", 40))
@@ -64,7 +70,7 @@ def disco_cheio(r):
         v.boot()
         for c, alvo in (("write a.txt um", "com sucesso"), ("write b.txt dois", "com sucesso"),
                         ("write c.txt tres", "Disco cheio"), ("cp demo.txt z.txt", "Disco cheio"),
-                        ("cp pokemon.gb a.txt", "Disco cheio"), ("mkdir pasta", "com sucesso"),
+                        ("cp dados.bin a.txt", "Disco cheio"), ("mkdir pasta", "com sucesso"),
                         ("write a.txt UM_NOVO", "com sucesso"), ("rm b.txt", "removido"),
                         ("write d.txt quatro", "com sucesso")):
             resp = comando(v, c)
@@ -87,11 +93,11 @@ def encher_com_copias(r):
     img = copia("copias")
     with vm("copias", img, gravar=True) as v:
         v.boot()
-        resp = [comando(v, "cp pokemon.gb g%d" % i) for i in range(16)]
+        resp = [comando(v, "cp dados.bin g%d" % i) for i in range(16)]
     d = le(img)
     c = conteudo(d)
     anunciadas = sum("Copiado" in x for x in resp)
-    reais = sum(c.get("g%d" % i) == antes["pokemon.gb"] for i in range(16))
+    reais = sum(c.get("g%d" % i) == antes["dados.bin"] for i in range(16))
     cheio = sum("Disco cheio" in x for x in resp)
     r.ok(anunciadas == reais == cabem and cheio == 16 - cabem,
          "cabem %d: %d anunciadas, %d corretas no disco, %d avisos de disco cheio" % (cabem, anunciadas, reais, cheio))
@@ -214,7 +220,7 @@ def operacoes(r):
 
 
 # ------------------------------------------------------------ cortes de energia
-CARGA = ["bench fs", "cp pokemon.gb g1", "write demo.txt NOVO", "rm calc.txt", "mv docs manuais", "mkdir x",
+CARGA = ["bench fs", "cp dados.bin g1", "write demo.txt NOVO", "rm calc.txt", "mv docs manuais", "mkdir x",
          "touch demo.txt"]
 TOCADOS = {"calc.txt", "demo.txt", "docs", "docs/manual.txt"}
 
@@ -223,7 +229,7 @@ def problemas_apos_corte(d, base):
     """a carga so pode deixar cada arquivo na versao antiga ou na nova, inteira"""
     c = conteudo(d)
     e = defeitos(d) + ["alterado: " + n for n, x in base.items() if n not in TOCADOS and c.get(n) != x]
-    novos = {"g1": base["pokemon.gb"], "demo.txt": b"NOVO", "manuais/manual.txt": base["docs/manual.txt"],
+    novos = {"g1": base["dados.bin"], "demo.txt": b"NOVO", "manuais/manual.txt": base["docs/manual.txt"],
              "manuais": b"", "x": b""}
     for n, x in c.items():
         parcial_ok = n == "bench.tmp" and len(x) == 64 and len(set(x)) == 1

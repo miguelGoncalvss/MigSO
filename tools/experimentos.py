@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import teste_fase2
 import teste_fase3
-from comum import CONFIG, PASTA, comando, panico, vm
+from comum import CONFIG, PASTA, comando, conteudo, le, panico, vm
 from contar_linhas import do_migos
 from qemu_teste import BOOT_OK, QEMU, RAIZ
 
@@ -81,12 +81,16 @@ def imagem_antiga():
         return destino
     with tempfile.TemporaryDirectory(prefix="migos_") as tmp:
         extrai(ANTES, tmp)
+        # a versao antiga empacotava um arquivo de 1 MB com outro nome: usa o dados.bin da imagem atual
+        with open(os.path.join(tmp, "PokemonRed.gb"), "wb") as f:
+            f.write(conteudo(le(os.path.join(RAIZ, "migOS.img")))["dados.bin"])
         for a in ("kernel/bench.c", "include/kernel/bench.h"):
             with open(os.path.join(RAIZ, a), "rb") as o, open(os.path.join(tmp, a), "wb") as d:
                 d.write(o.read())
         for a, de, para in (
                 ("build.ps1", '    "$BuildDir\\sysconfig.o",', '    "$BuildDir\\sysconfig.o",\n    "$BuildDir\\bench.o",'),
                 ("build.ps1", "$Core_Sources = @(", '$Core_Sources = @(\n    @{ Src = "kernel\\bench.c"; Obj = "$BuildDir\\bench.o" },'),
+                ("build.ps1", 'Name = "pokemon.gb"', 'Name = "dados.bin"'),
                 ("shell/shell.c", "#include <kernel/sysconfig.h>", "#include <kernel/sysconfig.h>\n#include <kernel/bench.h>"),
                 ("shell/shell.c", '{ "curl",     cmd_curl     },', '{ "bench",    cmd_bench    },\n        { "curl",     cmd_curl     },')):
             p = os.path.join(tmp, a)
@@ -209,16 +213,21 @@ def variantes(versao):
 
 
 def cortes(versao):
-    a = teste_fase2.analisa_cortes("cortes_" + versao)
-    if not a["confere"]:
-        raise RuntimeError("a reproducao nao bate com o disco final")
-    a["erros"] = "; ".join(a["erros"])
-    grava("cortes_" + versao, [{"versao": versao, **a}])
+    """5 execucoes: na versao antiga, o numero de escritas depende da carga do hospedeiro (o driver desiste cedo)"""
+    linhas = []
+    for ex in range(1, 6):
+        a = teste_fase2.analisa_cortes("cortes_" + versao)
+        if not a["confere"]:
+            raise RuntimeError("a reproducao nao bate com o disco final")
+        a["erros"] = "; ".join(a["erros"])
+        linhas.append({"versao": versao, "execucao": ex, **a})
+        print("%d de %d cortes invalidos" % (a["cortes_ruins"], a["cortes"]), flush=True)
+    grava("cortes_" + versao, linhas)
 
 
 # operacao, comando, texto esperado. Cada uma so termina quando o texto aparece
 OPERACOES = [
-    ("gravação de arquivo", "write t{i}.txt texto{n}", "com sucesso"), ("cópia de 1 MB", "cp pokemon.gb c.gb", "Copiado"),
+    ("gravação de arquivo", "write t{i}.txt texto{n}", "com sucesso"), ("cópia de 1 MB", "cp dados.bin c.gb", "Copiado"),
     ("atualização de data", "touch t{i}.txt", ":/> "), ("download de 64 KB", "curl {url} f.bin", "HTTP 200"),
     ("ping", "ping 10.0.2.2 2", "2 recebidos"), ("criação de thread", "spawn w{n}", "sucesso"),
     ("trocas de tarefa", "bench ctx 8", "threads=8"), ("processo no anel 3", "ring3", "Encerrando via Syscall sys_exit"),
@@ -275,7 +284,8 @@ def linhas(versao):
     grava("linhas_" + versao, [{"subsistema": n, "linhas": v} for n, v in do_migos().items()])
 
 
-def ambiente(versao):
+def ambiente(versao, caso):
+    """em que programa, imagem e computador cada caso foi medido"""
     os.makedirs(DADOS, exist_ok=True)
     env = dict(os.environ, PATH=r"C:\w64devkit\bin;" + os.environ["PATH"])
     a = {"data": time.strftime("%Y-%m-%d"), "commit": saida("git", "rev-parse", "HEAD", cwd=RAIZ),
@@ -283,8 +293,14 @@ def ambiente(versao):
          "gcc": saida("cmd", "/c", "gcc --version", env=env).split("\n")[0], "python": platform.python_version(),
          "imagem_sha256": hashlib.sha256(open(CONFIG["img"], "rb").read()).hexdigest(),
          "processador": saida("powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name")}
-    with open(os.path.join(DADOS, "ambiente_%s.json" % versao), "w", encoding="utf-8") as f:
-        json.dump(a, f, indent=2, ensure_ascii=False)
+    p = os.path.join(DADOS, "ambiente_%s.json" % versao)
+    todos = {}
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            todos = json.load(f)
+    todos[caso] = a
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(todos, f, indent=2, ensure_ascii=False)
 
 
 CASOS = {f.__name__: f for f in (compilacao, boot, nucleo, rede, variantes, cortes, estabilidade, linhas)}
@@ -299,9 +315,9 @@ if __name__ == "__main__":
     os.makedirs(PASTA, exist_ok=True)
     if a.antes:
         CONFIG["img"] = imagem_antiga()
-    ambiente("antes" if a.antes else "depois")
     for c in a.casos:
         t0 = time.time()
         print("== " + c, flush=True)
         CASOS[c]("antes" if a.antes else "depois", **({"minutos": a.minutos} if c == "estabilidade" else {}))
+        ambiente("antes" if a.antes else "depois", c)
         print("   %.0f s" % (time.time() - t0), flush=True)

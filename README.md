@@ -110,8 +110,8 @@ Para demonstrar todos os subsistemas — memória, vídeo acelerado, disco, entr
   - **Desenho**: aplicativo de pintura inspirado no *MacPaint* de 1984 (algoritmo de linha de Bresenham, borracha, ajuste de espessura e paleta de 16 cores).
   - **System Profile & System Monitor**: diagnóstico de hardware (CPU, RAM E820, GPU/EDID, discos) e gráficos de desempenho em tempo real.
   - **Network Security & migShark (`app_net.c`)**: central gráfica de rede em 4 abas (**Conexão**, **Firewall**, **Privacidade** e **migShark**) integrada ao cabeçalho, permitindo renovar DHCP, testar Ping/DNS, criar regras de firewall, mascarar o MAC em hardware e inspecionar pacotes ao vivo.
-- **Emulador de Game Boy Bare-Metal (Executando Pokémon Red)**:
-  O núcleo do emulador *Peanut-GB* foi portado e integrado diretamente ao ambiente *freestanding* do kernel, executando ROMs comerciais de Nintendo Game Boy (como **Pokémon Red**) a 60 FPS tanto em tela cheia quanto dentro de janela própria na GUI. O progresso salvo pelo jogador é gravado em arquivos `.sav` no MIGFS sobre o disco real, preservando o estado entre reinicializações.
+- **Emulador de Game Boy Bare-Metal**:
+  O núcleo do emulador *Peanut-GB* foi portado e integrado diretamente ao ambiente *freestanding* do kernel, executando ROMs de Game Boy fornecidas pelo usuário (`build.ps1 -Rom`, nenhuma acompanha o projeto) a 60 FPS tanto em tela cheia quanto dentro de janela própria na GUI. O progresso salvo pelo jogador é gravado em arquivos `.sav` no MIGFS sobre o disco real, preservando o estado entre reinicializações.
 - **Snake Clássico em Caracteres ASCII (Tela Cheia com PIT 100 Hz)**:
   Preservando toda a estética retrô original em caracteres ASCII (`+`, `-`, `|`, `@`, `o`, `*`, `$` e caixa azul de *Game Over*), o jogo adapta dinamicamente a arena à tela cheia (`1920x1080` com fonte retrô `2x`) e usa o contador real de *ticks* do **PIT 100 Hz** (180 ms/passo) para garantir ritmo clássico, estável e responsivo.
 - **Terminal Interativo Modular e Ferramentas de Produtividade**:
@@ -139,7 +139,7 @@ flowchart TD
 
     UserSpace --> Desktop["Ambiente Grafico System 7 Full HD (1920x1080 32-bit)<br/>Header Completo (System Monitor + NET: ON + Help) • Network Security & migShark • migOS HD • TextEdit • Desenho"]
     UserSpace --> CLI["Shell Interativo Modular e Utilitarios<br/>Comandos POSIX • Rede/Firewall/Shark • Display/HWInfo • Editor • Scripts • Calculadora"]
-    UserSpace --> BareMetalApps["Aplicacoes de Teste de Carga<br/>Emulador Game Boy (Pokemon Red com Save em Disco) • Snake Classico Fullscreen"]
+    UserSpace --> BareMetalApps["Aplicacoes de Teste de Carga<br/>Emulador Game Boy (ROM do usuario, com Save em Disco) • Snake Classico Fullscreen"]
 ```
 
 ---
@@ -173,7 +173,7 @@ Ao iniciar o sistema pelo HD instalado (`.\build.ps1 -BootInstalled`) ou pela m�
    - `free` e `df` — Apresentam métricas detalhadas de ocupação da memória RAM (PMM/KHeap) e do disco rígido.
    - `mkdir`, `cd`, `ls`, `edit <arquivo>`, `cat <arquivo>` e `calc (25 + 15) * 4 / 2` — Demonstram persistência real no MIGFS e o analisador sintático matemático.
    - `snake` — Inicia o jogo Snake clássico em caracteres ASCII adaptado à tela cheia com controle real de tempo pelo PIT 100 Hz.
-   - `pokemon` — Inicia o emulador de Game Boy executando *Pokémon Red* diretamente no kernel, com salvamento persistente em disco (`F5` para gravar e `Esc` para retornar ao sistema).
+   - `pokemon` — Inicia o emulador de Game Boy diretamente no kernel. O projeto **não inclui ROMs**: compile com `.\build.ps1 -Rom caminho\jogo.gb` para usar um cartucho seu. Tem salvamento persistente em disco (`F5` para gravar e `Esc` para retornar ao sistema).
 
 ---
 

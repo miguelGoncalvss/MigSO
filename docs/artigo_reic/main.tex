@@ -53,11 +53,11 @@ Curso de Engenharia da Computação, Fundação Hermínio Ometto, Araras, SP, Br
 \end{mail}
 
 \begin{abstract-pt}
-Sistemas operacionais didáticos costumam deixar de fora a rede e a interface gráfica, e os textos sobre eles dão pouco espaço a medidas repetíveis. Este artigo apresenta o migOS, um sistema de 32 bits para x86 escrito do zero, do setor de boot ao navegador HTTPS, e responde a três perguntas: o que o distingue de xv6, Pintos, OS/161 e Nachos; como ele se comporta sob carga; e que falhas um protocolo sistemático revela. No QEMU, com ao menos 30 repetições, a troca de tarefa teve mediana de \med{troca1.mediana}~µs, estável até 24 threads. A simulação de cortes de energia após cada escrita mostrou que \med{cortes.antes.pct}\% dos cortes corrompiam o disco na versão inicial, e nenhum após a correção. Roteiros e dados são abertos. O sistema ainda não foi avaliado com estudantes, nem validado em outras arquiteturas.
+Sistemas operacionais didáticos costumam deixar de fora a rede e a interface gráfica, e os textos sobre eles dão pouco espaço a medidas repetíveis. Este artigo apresenta o migOS, um sistema de 32 bits para x86 escrito do zero, do setor de boot ao navegador HTTPS, e responde a três perguntas: o que o distingue de xv6, Pintos, OS/161 e Nachos; como ele se comporta sob carga; e que falhas um protocolo sistemático revela. No QEMU, com ao menos 30 repetições, a troca de tarefa teve mediana de \med{troca1.mediana}~µs, estável até 24 threads. A simulação de cortes de energia após cada escrita mostrou que de \med{cortes.antes.pctmin}\% a \med{cortes.antes.pctmax}\% dos cortes, conforme o ensaio, corrompiam o disco na versão inicial, e nenhum após a correção. Roteiros e dados são abertos. O sistema ainda não foi avaliado com estudantes, nem validado em outras arquiteturas.
 \end{abstract-pt}
 
 \begin{abstract-en}
-Teaching operating systems often leave out networking and graphics, and papers about them give little room to repeatable measurements. This paper presents migOS, a 32-bit x86 system written from scratch, from the boot sector to an HTTPS browser, and answers three questions: what sets it apart from xv6, Pintos, OS/161 and Nachos; how it behaves under load; and which faults a systematic protocol reveals. On QEMU, with at least 30 repetitions, a task switch had a median of \meden{troca1.mediana}~µs, steady up to 24 threads. Simulating a power cut after every disk write showed that \meden{cortes.antes.pct}\% of the cuts corrupted the disk in the initial version, and none after the fix. Scripts and data are open. The system has not yet been evaluated with students or validated on other architectures.
+Teaching operating systems often leave out networking and graphics, and papers about them give little room to repeatable measurements. This paper presents migOS, a 32-bit x86 system written from scratch, from the boot sector to an HTTPS browser, and answers three questions: what sets it apart from xv6, Pintos, OS/161 and Nachos; how it behaves under load; and which faults a systematic protocol reveals. On QEMU, with at least 30 repetitions, a task switch had a median of \meden{troca1.mediana}~µs, steady up to 24 threads. Simulating a power cut after every disk write showed that \meden{cortes.antes.pctmin}\% to \meden{cortes.antes.pctmax}\% of the cuts, depending on the run, corrupted the disk in the initial version, and none after the fix. Scripts and data are open. The system has not yet been evaluated with students or validated on other architectures.
 \end{abstract-en}
 
 \begin{pchaves}
@@ -234,7 +234,7 @@ Memória & RAM ocupada & Quadros em uso após o boot; blocos de 16~MB até esgot
 Multitarefa & Tempo por cessão do processador & Threads de mesma prioridade cedem em sequência; 0, 1, 2, 4, 8, 16 e 24 threads & $5\times30$ \\
 Armazenamento & Taxa de escrita e leitura & Arquivos de 4~KB, 64~KB e 1~MB & $5\times30$ \\
 Rede & Latência e vazão & Ping ao gateway; downloads HTTP de 4, 64, 200 e 500~KB de um servidor local & $5\times30$ e 30 \\
-Falhas & Estados inválidos do disco & Reconstrução do disco após cada escrita registrada; erros simulados pelo QEMU & Todas as escritas \\
+Falhas & Estados inválidos do disco & Reconstrução do disco após cada escrita registrada; erros simulados pelo QEMU & 5 ensaios, todas as escritas \\
 Estabilidade & Operações com falha & Operações sorteadas em quatro máquinas virtuais simultâneas & \med{estab.minutos} min por máquina \\
 \end{tblr}
 \end{table*}
@@ -327,7 +327,7 @@ Falha & Causa & Versão inicial & Versão corrigida \\
 Threads do núcleo não executam & Quadro inicial com 8 bytes a mais: o \cod{iret} entre anéis iguais não desempilha \cod{ESP} e \cod{SS} & A thread some em menos de 0,5~s & Executa até o fim \\
 Prioridades baixas nunca executam & A maior prioridade sempre vencia, e o shell está sempre pronto & Nenhum avanço em 5~s & Em 13~s, 480~ms de CPU para a prioridade 1, e 9.800~ms para a 5 \\
 Pânico com mais de 512~MB & O alocador entregava memória que o núcleo não mapeia & Falha de página no 32º bloco de 16~MB & Alocação recusada após 31 blocos, sem pânico \\
-Corte de energia corrompe arquivos & A gravação movia os arquivos vizinhos antes de atualizar a tabela & \med{cortes.antes.ruins} de \med{cortes.antes.total} cortes inválidos & 0 de \med{cortes.depois.total} cortes inválidos \\
+Corte de energia corrompe arquivos & A gravação movia os arquivos vizinhos antes de atualizar a tabela & \med{cortes.antes.pctmin}\% a \med{cortes.antes.pctmax}\% de cortes inválidos, em \med{cortes.antes.ensaios} ensaios & \med{cortes.depois.ruins} de \med{cortes.depois.total} cortes inválidos, em \med{cortes.depois.ensaios} ensaios \\
 Disco cheio perde dados sem aviso & O erro de gravação era ignorado & 16 cópias anunciadas, 14 no disco & 14 cópias corretas e 2 avisos de disco cheio \\
 Gravar 4~KB reescreve o disco & Toda gravação regravava todos os arquivos & \med{antes.escrita4k.mediana}~ms (mediana) & \med{depois.escrita4k.mediana}~ms (mediana) \\
 Download para por mais de 1~s & A janela TCP de 64~KB não cabia no anel de 32 descritores & \med{antes.rede200k.mediana}~ms por 200~KB; \med{antes.repetidos200k}~segmentos repetidos & \med{rede200k.mediana}~ms por 200~KB; \med{depois.repetidos200k}~repetidos \\
@@ -377,7 +377,7 @@ A Tabela~\ref{tab:antes} compara as operações medidas nas duas versões. Nem t
 
 \textbf{Gravar pouco custava o mesmo que gravar tudo.} Na versão inicial, cada gravação regravava todos os arquivos, inclusive um de 1~MB já existente. Por isso, gravar 4~KB levava \med{antes.escrita4k.mediana}~ms, quase o tempo de gravar 1~MB na versão corrigida (Figura~\ref{fig:antes}). A correção eliminou esse custo e, com ele, a janela em que um corte de energia atingia arquivos vizinhos: desempenho e segurança tinham a mesma causa.
 
-\textbf{O corte exaustivo encontra o que o corte aleatório pode perder.} Encerrar o QEMU em momentos aleatórios corrompeu o disco em 6 de 12 tentativas na versão inicial. A reconstrução após cada escrita examinou \med{cortes.antes.total} estados, dos quais \med{cortes.antes.ruins} eram inválidos (\med{cortes.antes.pct}\%). Na versão corrigida, os \med{cortes.depois.total} cortes e os \med{cortes.depois.perdas} casos com perda de escritas pendentes deixaram o disco válido.
+\textbf{O corte exaustivo encontra o que o corte aleatório pode perder.} Encerrar o QEMU em momentos aleatórios corrompeu o disco em 6 de 12 tentativas na versão inicial. A reconstrução após cada escrita examinou \med{cortes.antes.total} estados em \med{cortes.antes.ensaios} ensaios, dos quais \med{cortes.antes.ruins} eram inválidos. A proporção variou de \med{cortes.antes.pctmin}\% a \med{cortes.antes.pctmax}\%, porque nem o número de escritas se repetia, provavelmente pela desistência do driver antigo quando o hospedeiro estava ocupado. Na versão corrigida, os \med{cortes.depois.total} cortes e os \med{cortes.depois.perdas} casos com perda de escritas pendentes deixaram o disco válido.
 
 \begin{figure}[t]
 \centering

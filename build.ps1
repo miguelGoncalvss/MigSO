@@ -8,6 +8,8 @@
     Se definido, compila e gera a imagem sem iniciar o QEMU.
 .PARAMETER Clean
     Se definido, apenas limpa os artefatos de compilacao anteriores.
+.PARAMETER Rom
+    Caminho de uma ROM de Game Boy sua, incluida na imagem como pokemon.gb. O projeto nao distribui ROMs.
 #>
 
 param(
@@ -20,6 +22,7 @@ param(
     [switch]$BootInstalled,
     [switch]$DirectBoot,
     [string]$Resolution = "",
+    [string]$Rom = "",
     [ValidateSet("sdl", "gtk")][string]$Display = "sdl"
 )
 
@@ -423,7 +426,7 @@ Principais componentes ativos:
  [OK] Emulador de Game Boy Nativo Bare-Metal ('pokemon'/'gameboy')
 
 Comandos disponiveis no shell:
- - pokemon / gameboy    : Inicia o emulador com Pokemon Red
+ - pokemon / gameboy    : Emulador de Game Boy (build.ps1 -Rom)
  - ls                   : Lista os arquivos do disco
  - cat <arquivo>        : Exibe o conteudo de um arquivo
  - edit / nano <arq>    : Abre o Editor de Texto no Terminal
@@ -475,15 +478,16 @@ $FilesToPack += @{ Name = "docs/manual.txt"; Bytes = [System.Text.Encoding]::ASC
 $FilesToPack += @{ Name = "scripts";    Bytes = [byte[]]::new(0);                                      Flags = 4 }
 $FilesToPack += @{ Name = "scripts/teste.txt"; Bytes = [System.Text.Encoding]::ASCII.GetBytes($DefaultScript); Flags = 0 }
 
-# Se existir PokemonRed.gb na raiz, inclui no disco persistente!
-$RomPath = "$PSScriptRoot\PokemonRed.gb"
-if (-not (Test-Path $RomPath)) {
-    $RomPath = "$PSScriptRoot\pokemon.gb"
-}
+# Arquivo de 1 MB para os testes e medidas de disco: conteudo pseudoaleatorio, igual em toda compilacao
+$TestBytes = [byte[]]::new(1048576)
+[System.Random]::new(2026).NextBytes($TestBytes)
+$FilesToPack += @{ Name = "dados.bin"; Bytes = $TestBytes; Flags = 0 }
 
-if (Test-Path $RomPath) {
-    $RomBytes = [System.IO.File]::ReadAllBytes($RomPath)
-    Write-Host "      [Game Boy] Incluindo ROM '$([System.IO.Path]::GetFileName($RomPath))' ($($RomBytes.Length) bytes) como 'pokemon.gb'..." -ForegroundColor Magenta
+# ROM de Game Boy, so quando pedida com -Rom
+if ($Rom) {
+    if (-not (Test-Path $Rom)) { throw "ROM nao encontrada: $Rom" }
+    $RomBytes = [System.IO.File]::ReadAllBytes((Resolve-Path $Rom).Path)
+    Write-Host "      [Game Boy] Incluindo ROM '$([System.IO.Path]::GetFileName($Rom))' ($($RomBytes.Length) bytes) como 'pokemon.gb'..." -ForegroundColor Magenta
     $FilesToPack += @{ Name = "pokemon.gb"; Bytes = $RomBytes; Flags = 0 }
 }
 

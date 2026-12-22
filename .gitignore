@@ -16,6 +16,9 @@ bin/
 Thumbs.db
 docs/tectonic.exe
 
+# ROMs de Game Boy: conteudo protegido, nunca versionar (use build.ps1 -Rom)
+*.gb
+
 # Images and screenshots (kept local to avoid bloating the repository)
 *.png
 *.jpg

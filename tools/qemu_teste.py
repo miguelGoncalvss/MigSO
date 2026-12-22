@@ -40,11 +40,16 @@ def tecla(c):
 
 
 class VM:
+    _portas = set()     # ja usadas neste processo: duas maquinas abertas juntas nao podem escolher a mesma
+
     def __init__(self, img=None, mem="256M", log=None, gravar=False, extra=(), drive=None):
         self.img = img or os.path.join(RAIZ, "migOS.img")
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.porta = s.getsockname()[1]
+        self.porta = None
+        while self.porta is None or self.porta in VM._portas:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                self.porta = s.getsockname()[1]
+        VM._portas.add(self.porta)
         self.log = log or os.path.join(RAIZ, "build", "serial_%d.log" % self.porta)
         if os.path.exists(self.log):
             os.remove(self.log)

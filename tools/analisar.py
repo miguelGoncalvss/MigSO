@@ -124,10 +124,12 @@ def latex():
             poe(pre + "vazao" + tam[t], [int(t) * 8 / 1000 / float(x["total_ms"]) for x in ls])
             poe(pre + "pausa" + tam[t], [x["maior_pausa_ms"] for x in ls])
             v["%s.repetidos%s" % (ver, tam[t])] = st.median(int(x["segmentos_repetidos"]) for x in ls)
-        x = le("cortes_" + ver)[0]
-        v["cortes.%s.total" % ver], v["cortes.%s.ruins" % ver] = int(x["cortes"]), int(x["cortes_ruins"])
-        v["cortes.%s.perdas" % ver], v["cortes.%s.perdasruins" % ver] = int(x["perdas"]), int(x["perdas_ruins"])
-        v["cortes.%s.pct" % ver] = 100 * int(x["cortes_ruins"]) / int(x["cortes"])
+        c = le("cortes_" + ver)
+        for chave, campo in (("total", "cortes"), ("ruins", "cortes_ruins"), ("perdas", "perdas"), ("perdasruins", "perdas_ruins")):
+            v["cortes.%s.%s" % (ver, chave)] = sum(int(x[campo]) for x in c)
+        v["cortes.%s.ensaios" % ver] = len(c)
+        pct = [100 * int(x["cortes_ruins"]) / int(x["cortes"]) for x in c]
+        v["cortes.%s.pctmin" % ver], v["cortes.%s.pctmax" % ver] = min(pct), max(pct)
     n = {x["subsistema"]: int(x["linhas"]) for x in le("linhas_depois")}
     for chave, partes in (("boot", ["Inicializacao"]), ("cpu", ["Processador e interrupcoes"]), ("memoria", ["Memoria"]),
                           ("tarefas", ["Tarefas e chamadas de sistema"]), ("fs", ["Sistema de arquivos"]), ("drivers", ["Drivers"]),
