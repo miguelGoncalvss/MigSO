@@ -53,6 +53,8 @@ class VM:
             [QEMU, "-m", mem, "-vga", "none",
              "-device", "VGA,vgamem_mb=32,edid=on,xres=1280,yres=720",
              "-netdev", "user,id=net0", "-device", "e1000,netdev=net0",
+             # Sem o audio dsound, o QEMU no Windows entrega ~65 ticks/s do PIT em vez de 100
+             "-audiodev", "dsound,id=snd0", "-machine", "pcspk-audiodev=snd0",
              "-drive", drive, "-serial", "file:" + self.log,
              "-monitor", "tcp:127.0.0.1:%d,server,nowait" % self.porta,
              "-display", "none", "-no-reboot", *extra])

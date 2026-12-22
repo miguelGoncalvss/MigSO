@@ -14,6 +14,7 @@
 #include <kernel/kheap.h>
 #include <kernel/vmm.h>
 #include <kernel/task.h>
+#include <kernel/bench.h>
 #include <kernel/syscall.h>
 #include <kernel/sysconfig.h>
 #include <libc/syscall.h>
@@ -190,8 +191,19 @@ static void print_meminfo(void) {
     vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
     vga_puts("================ MEMORIA FISICA (PMM) ================\n");
 
+    size_t detected_ram = pmm_get_detected_memory();
     vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
-    vga_puts("  RAM Total:        ");
+    vga_puts("  RAM Detectada:    ");
+    vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+    itoa((int)(detected_ram / (1024 * 1024)), buf, 10);
+    vga_puts(buf);
+    vga_puts(" MB (");
+    itoa((int)(detected_ram / 1024), buf, 10);
+    vga_puts(buf);
+    vga_puts(" KB)\n");
+
+    vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
+    vga_puts("  RAM Gerenciada:   ");
     vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
     itoa((int)(total_ram / (1024 * 1024)), buf, 10);
     vga_puts(buf);
@@ -1188,6 +1200,7 @@ void shell_execute(const char* command) {
         { "migsearch",cmd_search   },
         { "crawl",    cmd_crawl    },
         { "index",    cmd_index    },
+        { "bench",    cmd_bench    },
     };
 
     for (size_t i = 0; i < sizeof(hw_cmd_table) / sizeof(hw_cmd_table[0]); i++) {
@@ -1248,6 +1261,7 @@ void shell_execute(const char* command) {
         vga_puts("  ps / tasks / top    - Exibe tabela de processos ativos no Preemptive Scheduler\n");
         vga_puts("  kill <pid>          - Encerra um processo pelo seu identificador unico (PID)\n");
         vga_puts("  spawn / kthread [n] - Cria uma thread de Kernel em background (Ring 0)\n");
+        vga_puts("  bench hog | mem     - Cargas de teste do escalonador e da memoria\n");
         vga_puts("  ring3 / userdemo    - Cria processo isolado em Ring 3 usando Syscalls (int 0x80)\n");
         vga_puts("  faultdemo / segfault- Demonstra isolamento de falha (#PF) em Ring 3 sem panic\n");
         vga_puts("  gpfdemo             - Demonstra protecao contra instrucao privilegiada em Ring 3\n");

@@ -187,9 +187,11 @@ task_t* task_create_kthread(const char* name, void (*entry_point)(void), uint32_
     *(--stack_ptr) = (uint32_t)entry_point; // Argumento passado para kthread_trampoline
     *(--stack_ptr) = 0;                     // Endereco de retorno ficticio
 
-    // Monta o frame inicial de registradores para o iret da troca de contexto
-    registers_t* regs = (registers_t*)((uint32_t)stack_ptr - sizeof(registers_t));
-    memset(regs, 0, sizeof(registers_t));
+    // Monta o frame inicial de registradores para o iret da troca de contexto.
+    // O iret de Ring 0 para Ring 0 nao desempilha useresp e ss: o frame tem 8 bytes a menos
+    const size_t frame_size = sizeof(registers_t) - 8;
+    registers_t* regs = (registers_t*)((uint32_t)stack_ptr - frame_size);
+    memset(regs, 0, frame_size);
 
     regs->ds       = 0x10; // Kernel Data Segment
     regs->cs       = 0x08; // Kernel Code Segment
@@ -415,7 +417,7 @@ static uint32_t scheduler_switch_internal(registers_t* regs, int force_switch) {
         }
         prev_task->time_slice = prev_task->priority * DEFAULT_TIME_QUANTUM;
 
-        // Selecao da proxima tarefa pronta (Prioridade + Round-Robin)
+        // Selecao da proxima tarefa pronta (Prioridade com Envelhecimento + Round-Robin)
         int current_idx = current_task_index;
         int next_idx = -1;
         uint32_t best_prio = 0;
@@ -423,9 +425,10 @@ static uint32_t scheduler_switch_internal(registers_t* regs, int force_switch) {
         for (int i = 1; i <= MAX_TASKS; i++) {
             int candidate = (current_idx + i) % MAX_TASKS;
             if (tasks[candidate].state == TASK_READY) {
-                if (next_idx == -1 || tasks[candidate].priority > best_prio) {
+                uint32_t eff_prio = tasks[candidate].priority + tasks[candidate].wait_ticks / AGING_TICKS;
+                if (next_idx == -1 || eff_prio > best_prio) {
                     next_idx = candidate;
-                    best_prio = tasks[candidate].priority;
+                    best_prio = eff_prio;
                 }
             }
         }
@@ -442,6 +445,7 @@ static uint32_t scheduler_switch_internal(registers_t* regs, int force_switch) {
         current_task_index = next_idx;
         current_task = &tasks[next_idx];
         current_task->state = TASK_RUNNING;
+        current_task->wait_ticks = 0;
 
         // Atualiza o TSS com a pilha de kernel (Ring 0) da nova tarefa
         tss_set_kernel_stack(current_task->esp0);
@@ -482,9 +486,11 @@ uint32_t scheduler_tick(registers_t* regs) {
         return (uint32_t)regs;
     }
 
-    // 1. Acorda processos adormecidos (TASK_SLEEPING)
+    // 1. Envelhece as tarefas prontas e acorda processos adormecidos (TASK_SLEEPING)
     for (int i = 0; i < MAX_TASKS; i++) {
-        if (tasks[i].state == TASK_SLEEPING) {
+        if (tasks[i].state == TASK_READY) {
+            tasks[i].wait_ticks++;
+        } else if (tasks[i].state == TASK_SLEEPING) {
             if (tasks[i].sleep_ticks > 0) {
                 tasks[i].sleep_ticks--;
             }

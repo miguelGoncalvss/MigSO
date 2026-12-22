@@ -42,12 +42,12 @@ void vmm_init(void) {
 
     current_directory = &kernel_directory;
 
-    // Se a maquina real tiver mais de 64 MB (ex: 512 MB - 2 GB), mapeia identidade adicional (ate 512 MB)
+    // Se a maquina real tiver mais de 64 MB, mapeia identidade adicional (ate PMM_MAX_MEMORY)
     size_t ram_bytes = pmm_get_total_memory();
     if (ram_bytes > (KERNEL_IDENTITY_TABLES * 4U * 1024U * 1024U)) {
         size_t max_map = ram_bytes;
-        if (max_map > (512U * 1024U * 1024U)) {
-            max_map = 512U * 1024U * 1024U; // Mapeia ate 512 MB diretamente para o Kernel
+        if (max_map > PMM_MAX_MEMORY) {
+            max_map = PMM_MAX_MEMORY;
         }
         uint32_t start_extra = KERNEL_IDENTITY_TABLES * 4U * 1024U * 1024U;
         for (uint32_t addr = start_extra; addr < max_map; addr += PAGE_SIZE) {

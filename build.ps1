@@ -217,6 +217,7 @@ $GccFlags = @(
 $Core_Sources = @(
     @{ Src = "kernel\kernel.c";                    Obj = "$BuildDir\kernel.o" },
     @{ Src = "kernel\sysconfig.c";                 Obj = "$BuildDir\sysconfig.o" },
+    @{ Src = "kernel\bench.c";                     Obj = "$BuildDir\bench.o" },
     @{ Src = "kernel\arch\i386\cpu.c";             Obj = "$BuildDir\cpu.o" },
     @{ Src = "kernel\arch\i386\gdt.c";             Obj = "$BuildDir\gdt.o" },
     @{ Src = "kernel\arch\i386\idt.c";             Obj = "$BuildDir\idt.o" },
@@ -295,6 +296,7 @@ $LinkObjects = @(
     "$BuildDir\isr_asm.o",
     "$BuildDir\kernel.o",
     "$BuildDir\sysconfig.o",
+    "$BuildDir\bench.o",
     "$BuildDir\cpu.o",
     "$BuildDir\gdt.o",
     "$BuildDir\idt.o",

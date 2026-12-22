@@ -115,8 +115,9 @@ void kernel_main(mig_boot_info_t* boot_info)
     if (ci->sse_enabled) vga_puts(", SSE2");
     vga_puts(")\n");
 
-    vga_puts("[MEM] "); itoa((int)(pmm_get_total_memory() / (1024 * 1024)), buf, 10); vga_puts(buf);
-    vga_puts(" MB RAM (E820) | VMM 2-Niveis + PAT WC | KHeap Fast Next-Fit\n");
+    vga_puts("[MEM] "); itoa((int)(pmm_get_detected_memory() / (1024 * 1024)), buf, 10); vga_puts(buf);
+    vga_puts(" MB RAM (E820), "); itoa((int)(pmm_get_total_memory() / (1024 * 1024)), buf, 10); vga_puts(buf);
+    vga_puts(" MB gerenciados | VMM 2-Niveis + PAT WC | KHeap Fast Next-Fit\n");
 
     vga_puts("[GPU] "); vga_puts(gi->model_name);
     vga_puts(" | "); itoa((int)fi->width, buf, 10); vga_puts(buf);

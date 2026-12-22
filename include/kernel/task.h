@@ -10,6 +10,7 @@
 #define KERNEL_STACK_SIZE       4096
 #define USER_STACK_SIZE         4096
 #define DEFAULT_TIME_QUANTUM    2       // 2 ticks do PIT (20 ms a 100 Hz)
+#define AGING_TICKS             10      // +1 de prioridade efetiva a cada 10 ticks em READY
 
 typedef enum {
     TASK_UNUSED = 0,
@@ -35,6 +36,7 @@ typedef struct task {
 
     uint32_t sleep_ticks;               // Contador de ticks para acordar
     uint32_t priority;                  // Prioridade (1 = baixa, 5 = alta)
+    uint32_t wait_ticks;                // Ticks em READY desde a ultima execucao (envelhecimento)
     uint32_t time_slice;                // Fatias de tempo restantes no quantum
     uint32_t total_ticks;               // Estatistica: tempo total de CPU
     uint32_t window_ticks;              // Ticks na janela recente (para % CPU)
