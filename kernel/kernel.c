@@ -28,6 +28,7 @@
 #include <drivers/disk.h>
 #include <drivers/e1000.h>
 #include <net/net.h>
+#include <search/migsearch.h>
 #include <drivers/rtc.h>
 #include <drivers/sound.h>
 #include <shell/shell.h>
@@ -87,10 +88,11 @@ void kernel_main(mig_boot_info_t* boot_info)
     disk_init();
     task_init();
 
-    // 5. Sistema de Arquivos (MIGFS Persistente + VFS) & Configuracao do Sistema (/system.cfg)
+    // 5. Sistema de Arquivos (MIGFS Persistente + VFS), Configuracao (/system.cfg) & migSearch
     migfs_init();
     vfs_init();
     sysconfig_load();
+    migsearch_init();
 
     // Habilita interrupcoes, calibra frequencia real da CPU via RDTSC + PIT e inicializa Rede (e1000 + DHCP)
     __asm__ volatile ("sti");
@@ -113,8 +115,9 @@ void kernel_main(mig_boot_info_t* boot_info)
     if (ci->sse_enabled) vga_puts(", SSE2");
     vga_puts(")\n");
 
-    vga_puts("[MEM] "); itoa((int)(pmm_get_total_memory() / (1024 * 1024)), buf, 10); vga_puts(buf);
-    vga_puts(" MB RAM (E820) | VMM 2-Niveis + PAT WC | KHeap Fast Next-Fit\n");
+    vga_puts("[MEM] "); itoa((int)(pmm_get_detected_memory() / (1024 * 1024)), buf, 10); vga_puts(buf);
+    vga_puts(" MB RAM (E820), "); itoa((int)(pmm_get_total_memory() / (1024 * 1024)), buf, 10); vga_puts(buf);
+    vga_puts(" MB gerenciados | VMM 2-Niveis + PAT WC | KHeap Fast Next-Fit\n");
 
     vga_puts("[GPU] "); vga_puts(gi->model_name);
     vga_puts(" | "); itoa((int)fi->width, buf, 10); vga_puts(buf);

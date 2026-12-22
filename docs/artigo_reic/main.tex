@@ -1,0 +1,531 @@
+\documentclass[portuguese]{sbc2025}%
+% Modelo "Template REIC 2025". Compilar com XeLaTeX, LuaLaTeX ou: tectonic main.tex
+% Os valores \med{...} vem de medidas.tex, gerado por tools/analisar.py a partir de dados/*.csv
+
+\usepackage[misc,geometry]{ifsym}
+\usepackage{aas_macros}
+\usepackage[bottom]{footmisc}
+\usepackage{tabularray}
+\usepackage{url}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{positioning}
+
+\setcitestyle{square}
+
+\definecolor{engtitle}{rgb}{0.5,0.5,0.5}
+\definecolor{darkblue}{rgb}{0.0,0.0,0.0}
+\definecolor{serieA}{HTML}{257DE0}
+\definecolor{serieB}{HTML}{F47230}
+\definecolor{tinta}{HTML}{191919}
+\definecolor{tinta2}{HTML}{555555}
+\hypersetup{colorlinks,breaklinks,linkcolor=darkblue,urlcolor=darkblue,anchorcolor=darkblue,citecolor=darkblue}
+
+\input{medidas}
+\newcommand{\cod}[1]{\texttt{\small #1}}
+
+\jid{REIC}
+\jtitle{Revista Eletrônica de Iniciação Científica em Computação, 202X, XX:1}
+\issn{3085-8461}
+\doi{10.5753/reic.202X.XXXXXX}
+\copyrightstatement{This work is licensed under a Creative Commons Attribution 4.0 International License}
+\jyear{202X}
+
+\category{Artigo de Pesquisa/Research Paper}
+\title[migOS: Desenvolvimento e Avaliação Experimental de um Sistema Operacional Bare-Metal]{migOS: Desenvolvimento e Avaliação Experimental de um Sistema Operacional Bare-Metal para o Ensino de Engenharia da Computação}
+\engtitle{\textcolor{engtitle}{migOS: Development and Experimental Evaluation of a Bare-Metal Operating System for Computer Engineering Education}}
+
+% PREENCHER: a REIC exige o ORCID de cada autor. Incluir ~\orcidlink{0000-0000-0000-0000} depois do nome
+\author[Pereira e Dias 202X]{
+\affil{\textbf{Miguel Pereira}~\textcolor{blue}{\faEnvelopeO}~~[{Fundação Hermínio Ometto (FHO)}~|\href{mailto:miguelpegasus8@alunos.fho.edu.br}{~{\textit{miguelpegasus8@alunos.fho.edu.br}}}~]}
+
+\affil{\textbf{Maurício Acconcia Dias}~~[{Fundação Hermínio Ometto (FHO)}~|\href{mailto:macdias@fho.edu.br}{~{\textit{macdias@fho.edu.br}}}~]}
+}
+
+\begin{document}
+
+\begin{frontmatter}
+
+\maketitle
+
+\begin{mail}
+Curso de Engenharia da Computação, Fundação Hermínio Ometto, Araras, SP, Brasil.
+\end{mail}
+
+\begin{abstract-pt}
+Sistemas operacionais didáticos costumam deixar de fora a rede e a interface gráfica, e os textos sobre eles dão pouco espaço a medidas repetíveis. Este artigo apresenta o migOS, um sistema de 32 bits para x86 escrito do zero, do setor de boot ao navegador HTTPS, e responde a três perguntas: o que o distingue de xv6, Pintos, OS/161 e Nachos; como ele se comporta sob carga; e que falhas um protocolo sistemático revela. No QEMU, com ao menos 30 repetições, a troca de tarefa teve mediana de \med{troca1.mediana}~µs, estável até 24 threads. A simulação de cortes de energia após cada escrita mostrou que \med{cortes.antes.pct}\% dos cortes corrompiam o disco na versão inicial, e nenhum após a correção. Roteiros e dados são abertos. O sistema ainda não foi avaliado com estudantes, nem validado em outras arquiteturas.
+\end{abstract-pt}
+
+\begin{abstract-en}
+Teaching operating systems often leave out networking and graphics, and papers about them give little room to repeatable measurements. This paper presents migOS, a 32-bit x86 system written from scratch, from the boot sector to an HTTPS browser, and answers three questions: what sets it apart from xv6, Pintos, OS/161 and Nachos; how it behaves under load; and which faults a systematic protocol reveals. On QEMU, with at least 30 repetitions, a task switch had a median of \meden{troca1.mediana}~µs, steady up to 24 threads. Simulating a power cut after every disk write showed that \meden{cortes.antes.pct}\% of the cuts corrupted the disk in the initial version, and none after the fix. Scripts and data are open. The system has not yet been evaluated with students or validated on other architectures.
+\end{abstract-en}
+
+\begin{pchaves}
+Sistemas operacionais, Ensino de computação, Avaliação experimental, Consistência após falhas, Reprodutibilidade
+\end{pchaves}
+
+\begin{keywords}
+Operating systems, Computing education, Experimental evaluation, Crash consistency, Reproducibility
+\end{keywords}
+
+\begin{dates}
+\noindent{\sffamily\textbf{Recebido/Received:}} DD Month YYYY~~~$\bullet$~~~
+{\sffamily\textbf{Aceito/Accepted:}} DD Month YYYY~~~$\bullet$~~~
+{\sffamily\textbf{Publicado/Published:}} DD Month YYYY
+\end{dates}
+
+\end{frontmatter}
+
+\section{Introdução}
+\label{sec:intro}
+
+Quem estuda sistemas operacionais em livros vê cada mecanismo isolado: a tabela de páginas em um capítulo, o escalonador em outro, o disco e a rede em disciplinas diferentes. Sistemas didáticos aproximam teoria e prática com um núcleo pequeno, que o estudante lê e modifica. xv6 \citep{cox2018}, Pintos \citep{pfaff2009}, OS/161 \citep{holland2002} e Nachos \citep{christopher1993} são referências consolidadas dessa abordagem.
+
+Dois pontos ficam em aberto. O primeiro é a abrangência: nesses quatro sistemas, o caminho entre o setor de boot e uma aplicação visível, como uma página web, não pode ser percorrido por inteiro. O segundo é a evidência: os textos que apresentam esses sistemas se concentram na arquitetura e nas atividades de ensino, e dão pouco espaço a medidas repetíveis e ao comportamento do sistema quando algo falha.
+
+Este artigo apresenta o \textbf{migOS}, um sistema operacional monolítico de 32 bits para x86, desenvolvido em um curso de graduação em Engenharia da Computação, e o avalia por meio de três questões:
+
+\begin{description}[leftmargin=0pt,itemsep=1pt]
+\item[QP1.] Que características verificáveis distinguem o migOS de xv6, Pintos, OS/161 e Nachos?
+\item[QP2.] Qual é o desempenho do migOS em boot, memória, troca de tarefa, disco e rede, e como ele varia com a carga?
+\item[QP3.] Que falhas um protocolo sistemático de testes revela, e elas persistem após as correções?
+\end{description}
+
+As contribuições são: (i) um sistema cujo código próprio cobre do primeiro setor do disco a um navegador com HTTPS; (ii) uma comparação com quatro sistemas segundo dez critérios, verificada nas fontes e na documentação deles; (iii) um protocolo experimental aberto, que inclui a simulação de um corte de energia após cada escrita no disco; e (iv) um conjunto de defeitos reais, com causa, correção e teste automático, que pode servir de material de aula.
+
+\section{Trabalhos relacionados}
+\label{sec:rel}
+
+O Nachos executa o núcleo como um processo comum do hospedeiro, sobre um processador MIPS e dispositivos simulados \citep{christopher1993}. O OS/161 nasceu das limitações desse modelo: roda inteiro no simulador System/161 e deixa memória virtual, processos e parte do sistema de arquivos como exercícios \citep{holland2002}. O Pintos leva o mesmo formato de projetos para o x86, com testes automáticos públicos \citep{pfaff2009}. O xv6 reimplementa o Unix v6 em um código curto e completo, acompanhado de um livro \citep{cox2018}.
+
+No Brasil, o feSO, publicado nesta revista, usa ideias de micronúcleo em x86, com material em português, e aponta interfaces gráficas como trabalho futuro \citep{lustosa2018}. O Nanvix foi avaliado em sala de aula: a nota média da turma subiu 11,2\% e a taxa de reprovação caiu 47,7\% \citep{penna2017}. Mais recentemente, o Proto conduz o estudante por protótipos sucessivos até um sistema com janelas, USB e jogos em um Raspberry Pi 3, também com avaliação de estudantes \citep{choe2025}. Uma interface gráfica em um sistema didático, portanto, não é novidade por si só.
+
+Quanto à avaliação, \citet{pillai2014} e \citet{mohan2018} mostram que falhas após quedas de energia são comuns até em sistemas de arquivos maduros, e que podem ser encontradas de modo sistemático, testando os estados possíveis do disco. Este trabalho aplica essa ideia a um sistema didático.
+
+\begin{table*}[t]
+\caption{Comparação segundo dez critérios. Linhas de código sem comentários nem linhas em branco, contadas com o mesmo programa.}
+\label{tab:comp}
+\centering\footnotesize
+\begin{tblr}{width=\textwidth, colspec={Q[l,1.62cm]X[l]X[l]X[l]X[l]X[l]}, row{1}={font=\bfseries}, column{1}={font=\bfseries},
+  hline{1,Z}={0.8pt}, hline{2}={0.5pt}, hline{3-11}={0.2pt,gray!50}, colsep=3pt, rowsep=1.2pt, cells={valign=t}}
+Critério & xv6 (x86) & Pintos & OS/161 2.0.3 & Nachos 4.0 & migOS \\
+Arquitetura & Monolítico, no estilo Unix v6 & Monolítico, com partes a completar & Monolítico, no estilo BSD, com partes a completar & Núcleo em C++ dentro de um processo do hospedeiro & Monolítico; GUI e aplicações no núcleo \\
+Inicialização & Bootloader próprio & Bootloader próprio, de 512 bytes & Carregado pelo simulador & Não se aplica & Bootloader próprio em dois estágios \\
+Memória & Lista de quadros livres; paginação por processo & Tabelas de páginas prontas; memória virtual é projeto & Versão mínima; memória virtual é projeto & Paginação sobre MMU simulada & Mapa de bits, paginação e \textit{heap}; sem troca com o disco \\
+Processos & \cod{fork}, \cod{exec} e vários processadores & Threads e programas; prioridades são projeto & Threads e vários processadores; processos são projeto & Threads e programas MIPS simulados & Prioridades com envelhecimento; anel 3 isolado, sem \cod{fork} e \cod{exec} \\
+Redes & Não há & Não há & Não há & Mensagens em rede simulada & Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP e TLS 1.2 \\
+Interface & Texto & Texto & Texto & Texto & Texto e gráfica, com navegador \\
+Reprodução & GCC e QEMU & GCC e Bochs ou QEMU & Compilador próprio e System/161 & Compilador C++ no hospedeiro & GCC, NASM e QEMU; script só para Windows \\
+Complexidade & 4.509 linhas (núcleo) & Não contado$^a$ & 13.586 linhas (núcleo)$^b$ & 3.809 linhas (núcleo)$^c$ & \med{linhas.total} linhas (tudo); \med{linhas.nucleo} (núcleo básico)$^d$ \\
+Ensino & Livro e exercícios do MIT & Quatro projetos com testes automáticos & Cinco trabalhos & Cinco trabalhos & Roteiro proposto (Tabela~\ref{tab:aula}), ainda não aplicado \\
+Portabilidade & x86; versão separada em RISC-V & x86 & MIPS simulado & Hospedeiros Unix; MIPS simulado & Só x86 de 32 bits \\
+\end{tblr}
+\\[2pt]\raggedright\scriptsize $^a$~O repositório oficial estava fora do ar na coleta. $^b$~Sem a pasta de testes. $^c$~Sem a máquina simulada (2.108 linhas). $^d$~Inicialização, processador, memória, tarefas e sistema de arquivos.
+\end{table*}
+
+A Tabela~\ref{tab:comp} responde à QP1. As características foram conferidas nas fontes listadas na Tabela~\ref{tab:evid}. O diferencial verificável do migOS é a \textbf{abrangência}: só ele tem pilha TCP/IP completa até HTTPS e interface gráfica. O custo também é verificável. O migOS é o maior dos quatro sistemas contados, não carrega programas do disco, usa um só processador e não tem material didático testado. O xv6 é mais adequado para estudar processos no estilo Unix, e Pintos e OS/161, para cursos baseados em projetos.
+
+\begin{table}[t]
+\caption{Onde cada característica da Tabela~\ref{tab:comp} foi conferida.}
+\label{tab:evid}
+\centering\footnotesize
+\begin{tblr}{width=\columnwidth, colspec={Q[l,1.1cm]X[l]}, row{1}={font=\bfseries}, hline{1,Z}={0.8pt}, hline{2}={0.5pt}, hline{3-6}={0.2pt,gray!50}, colsep=3pt, rowsep=1.2pt, cells={valign=t}}
+Sistema & Evidência \\
+xv6 & Código: \cod{bootasm.S}, \cod{bootmain.c}, \cod{kalloc.c}, \cod{vm.c}, \cod{proc.c}, \cod{mp.c}. Nenhum arquivo de rede ou de interface gráfica \\
+Pintos & Manual oficial \citep{pfaff2009manual}: apêndice A (carga e núcleo) e capítulos dos quatro projetos \\
+OS/161 & Código: \cod{dumbvm.c} (memória mínima), \cod{thread.c} (escalonador vazio, a completar) e \cod{lnet.c}, que informa não haver rede \\
+Nachos & Código: pastas \cod{machine} (hardware simulado), \cod{userprog} e \cod{network} (troca de mensagens) \\
+migOS & Código e testes da versão avaliada \\
+\end{tblr}
+\end{table}
+
+\section{O migOS}
+\label{sec:migos}
+
+O migOS tem \med{linhas.total} linhas próprias em C e Assembly (Figura~\ref{fig:arq}), sem biblioteca C externa. O emulador de Game Boy opcional usa um núcleo de terceiros, que não entra na contagem. Os números citados nesta seção vêm do código da versão avaliada.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily, text=tinta, node distance=3pt,
+  c/.style={draw=tinta2, line width=.4pt, rounded corners=2pt, minimum height=.62cm, align=center, inner sep=2pt},
+  l/.style={font=\scriptsize\sffamily, text=tinta2}]
+\node[c, text width=7.9cm] (app) {Shell, interface gráfica, navegador, busca, instalador (\med{linhas.apps})};
+\node[c, text width=3.85cm, below=of app.south west, anchor=north west] (fs) {MIGFS e VFS (\med{linhas.fs})};
+\node[c, text width=3.85cm, below=of app.south east, anchor=north east] (net) {TCP/IP, HTTP, TLS (\med{linhas.rede})};
+\node[c, text width=3.85cm, below=of fs.south west, anchor=north west] (task) {Tarefas, anel 3 (\med{linhas.tarefas})};
+\node[c, text width=3.85cm, below=of net.south east, anchor=north east] (mem) {Memória (\med{linhas.memoria})};
+\node[c, text width=7.9cm, below=of task.south west, anchor=north west] (drv) {Drivers: disco, rede, vídeo, teclado, mouse, som (\med{linhas.drivers})};
+\node[c, text width=7.9cm, below=of drv] (cpu) {Processador e interrupções (\med{linhas.cpu})};
+\node[c, text width=7.9cm, below=of cpu, fill=gray!12] (boot) {Inicialização em dois estágios (\med{linhas.boot})};
+\end{tikzpicture}
+\caption{Organização do migOS, com as linhas de código de cada parte. Tudo executa no anel 0, exceto os processos de demonstração do anel 3.}
+\label{fig:arq}
+\end{figure}
+
+\paragraph{Inicialização.} A BIOS carrega o estágio 1 (512 bytes) em \cod{0x7C00}. Ele lê o estágio 2 (4~KB) para \cod{0x7E00}, que consulta o mapa de memória E820, configura o vídeo e lê o núcleo em blocos de 32~KB para uma área temporária em \cod{0x10000}. Cada bloco é copiado para o endereço definitivo, \cod{0x100000} (1~MB), para o qual o núcleo é ligado. O limite do núcleo é de 480~KB. A Tabela~\ref{tab:mapa} reúne os endereços.
+
+\begin{table}[t]
+\caption{Uso da memória física após o boot.}
+\label{tab:mapa}
+\centering\footnotesize
+\begin{tblr}{width=\columnwidth, colspec={Q[l]X[l]}, row{1}={font=\bfseries}, hline{1,Z}={0.8pt}, hline{2}={0.5pt}, colsep=3pt, rowsep=1pt}
+Endereço & Conteúdo \\
+\cod{0x5000} & Mapa E820 e dados do vídeo, deixados pelo estágio 2 \\
+\cod{0x7C00} & Estágio 1 (512 bytes) \\
+\cod{0x7E00} & Estágio 2 (4~KB) \\
+\cod{0x10000} & Área temporária da carga (32~KB) \\
+\cod{0x100000} & Núcleo (endereço de ligação e de execução) \\
+\cod{0x300000} & Pilha do núcleo (1~MB) \\
+\cod{0x400000} & \textit{Heap} do núcleo (4~MB, com expansão) \\
+\cod{0x20000000} & Fim da memória gerenciada (512~MB) \\
+\end{tblr}
+\end{table}
+
+\paragraph{Memória.} É preciso distinguir a memória \textit{detectada}, que o E820 informa, da \textit{gerenciada}. O alocador físico controla quadros de 4~KB em um mapa de bits de 16~KB, o que limita a memória gerenciada a 512~MB, a mesma faixa que o núcleo mapeia. Com 2~GB instalados, o sistema detecta 2.047~MB e gerencia 512~MB. Os primeiros 4~MB ficam reservados, e o \textit{heap} do núcleo começa com 4~MB e cresce sob demanda.
+
+\paragraph{Tarefas.} O temporizador interrompe a cada 10~ms. O escalonador percorre até 32 tarefas e escolhe a de maior prioridade efetiva: a prioridade fixa, de 1 a 5, mais um ponto a cada 10 interrupções de espera, para que nenhuma tarefa espere para sempre. Processos no anel 3 têm diretório de páginas próprio e usam chamadas de sistema por \cod{int 0x80}. Se violam a proteção, só eles são encerrados. São funções ligadas ao próprio núcleo, usadas para demonstrar o isolamento: ainda não há um carregador de programas a partir do disco.
+
+\paragraph{Arquivos.} O MIGFS guarda até 64 entradas em uma tabela fixa e cada arquivo em setores contíguos. No boot, todos os arquivos são lidos para a RAM, de onde são atendidas as leituras. Cada gravação segue uma ordem fixa: (1) o conteúdo novo vai para setores livres; (2) o cache do disco é descarregado; (3) o setor da tabela que descreve o arquivo é regravado; (4) o superbloco é atualizado; e (5) o cache é descarregado de novo. Se a energia acabar antes do passo 3, a tabela ainda aponta para o conteúdo antigo, que está intacto. A Figura~\ref{fig:ordem} mostra o efeito de um corte em cada passo.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize\sffamily, text=tinta, x=1.62cm,
+  p/.style={draw=tinta2, line width=.4pt, rounded corners=2pt, minimum height=.78cm, text width=1.36cm, align=center, inner sep=1pt}]
+\node[p] (a) at (0,0) {conteúdo em setores livres};
+\node[p, fill=gray!12] (b) at (1,0) {descarga do cache};
+\node[p] (c) at (2,0) {setor da tabela};
+\node[p] (d) at (3,0) {super\-bloco};
+\node[p, fill=gray!12] (e) at (4,0) {descarga do cache};
+\foreach \i/\j in {a/b,b/c,c/d,d/e} \draw[->, tinta2, line width=.4pt] (\i) -- (\j);
+\draw[serieA, line width=1.4pt] (-.42,-.62) -- (1.5,-.62) node[midway, below, text=tinta] {corte aqui: vale a versão antiga};
+\draw[serieB, line width=1.4pt] (2.5,-.62) -- (4.42,-.62) node[midway, below, text=tinta] {corte aqui: vale a versão nova};
+\end{tikzpicture}
+\caption{Ordem de gravação do MIGFS. A troca de versão acontece na escrita de um único setor, o da tabela.}
+\label{fig:ordem}
+\end{figure}
+
+A exceção é o disco cheio: sem setores livres, um arquivo só pode ser regravado sobre si mesmo, e perde essa garantia.
+
+\paragraph{Rede.} O driver da placa Intel 82540EM usa anéis de descritores com DMA. Sobre ele há uma pilha própria até HTTP/1.1 e um cliente TLS 1.2 \citep{rfc5246}, com troca de chaves X25519 e cifras AES-128-GCM e ChaCha20-Poly1305. A interface gráfica inclui um analisador que mostra cada quadro por camadas (Figura~\ref{fig:shark}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=.94\columnwidth]{migshark.png}
+\caption{Analisador de pacotes do migOS: o firewall descarta um ping (quadro 13), exibido por camadas e em hexadecimal.}
+\label{fig:shark}
+\end{figure}
+
+\paragraph{Limites da implementação TLS.} O código foi auditado para este artigo. O cliente extrai o nome do certificado, mas \textbf{não valida} a cadeia, a validade nem a assinatura da troca de chaves. Os números aleatórios vêm do contador de ciclos, do temporizador, de um contador interno e dos endereços da placa, misturados com SHA-256. São fontes previsíveis, sem a estimativa de entropia que a RFC 4086 recomenda \citep{rfc4086}. O migOS, portanto, \textit{interopera} com servidores HTTPS, mas não autentica o servidor nem oferece segurança contra um atacante ativo.
+
+\section{Protocolo experimental}
+\label{sec:prot}
+
+A Tabela~\ref{tab:prot} resume os experimentos. O programa \cod{tools/experimentos.py} executa as medidas e grava cada amostra em um arquivo CSV, de onde saem, sem cópia manual, os valores das Tabelas~\ref{tab:med}, \ref{tab:antes}, \ref{tab:var} e \ref{tab:estab} e das figuras de resultados. O esgotamento da memória e os erros simulados são verificados pelos testes \cod{teste\_fase1.py} e \cod{teste\_fase2.py}.
+
+\begin{table*}[t]
+\caption{Experimentos, métricas e número de amostras ($n$).}
+\label{tab:prot}
+\centering\footnotesize
+\begin{tblr}{width=\textwidth, colspec={Q[l]X[1.1,l]X[2.4,l]Q[l]}, row{1}={font=\bfseries}, hline{1,Z}={0.8pt}, hline{2}={0.5pt}, hline{3-10}={0.2pt,gray!50}, colsep=4pt, rowsep=1.2pt, cells={valign=t}}
+Experimento & Métrica & Procedimento & $n$ \\
+Compilação & Tempo e tamanho do binário & Compilação completa em uma cópia limpa do projeto & 30 execuções \\
+Inicialização & Tempo de boot & Do início do QEMU à primeira mensagem do núcleo, e daí ao sistema pronto, com rede configurada & 30 execuções \\
+Memória & RAM ocupada & Quadros em uso após o boot; blocos de 16~MB até esgotar, com 256, 1.024 e 2.048~MB & 30 execuções \\
+Multitarefa & Tempo por cessão do processador & Threads de mesma prioridade cedem em sequência; 0, 1, 2, 4, 8, 16 e 24 threads & $5\times30$ \\
+Armazenamento & Taxa de escrita e leitura & Arquivos de 4~KB, 64~KB e 1~MB & $5\times30$ \\
+Rede & Latência e vazão & Ping ao gateway; downloads HTTP de 4, 64, 200 e 500~KB de um servidor local & $5\times30$ e 30 \\
+Falhas & Estados inválidos do disco & Reconstrução do disco após cada escrita registrada; erros simulados pelo QEMU & Todas as escritas \\
+Estabilidade & Operações com falha & Operações sorteadas em quatro máquinas virtuais simultâneas & \med{estab.minutos} min por máquina \\
+\end{tblr}
+\end{table*}
+
+\paragraph{Ambiente.} As medidas foram feitas no QEMU 11.1.0 \citep{bellard2005}, com tradução dinâmica (TCG), sem aceleração por hardware, em Windows 11 e processador Intel Core i5-13420H. A máquina virtual tem 256~MB de RAM, disco IDE e placa e1000. O compilador é o GCC 16.2.0, com \cod{-O2}. Como o TCG traduz instruções, os tempos valem para comparar versões e cargas, e \textbf{não} representam o desempenho em um computador real.
+
+\paragraph{Repetições.} Seguindo \citet{georges2007}, separamos a variação entre execuções da variação dentro delas. Boot e compilação têm 30 execuções independentes. Troca de tarefa, disco e ping têm 30 amostras em cada uma de 5 inicializações (150 no total), e cada tamanho de download tem 30 amostras. Informamos média, mediana e desvio padrão (DP). A discussão usa a mediana, menos sensível a interrupções do hospedeiro. Como as amostras de uma mesma inicialização não são independentes, não aplicamos testes de hipótese e só discutimos diferenças grandes.
+
+\paragraph{Medição.} Dentro do sistema, o comando \cod{bench} lê o contador de ciclos (TSC), convertido em tempo com a frequência medida durante 1~s em cada inicialização. A troca de tarefa é medida com $n$ threads de mesma prioridade que cedem o processador em sequência; cada amostra soma cerca de 2.000 cessões. O tempo de escrita vai da chamada ao fim da gravação no disco. O de leitura considera setores lidos do disco, e não da cópia em RAM. O download é medido fora do sistema, pela captura de pacotes, do pedido de conexão ao último dado.
+
+\paragraph{Falhas.} Uma carga fixa (30 gravações de 64 bytes, cópia de 1~MB, alteração, remoção, mudança de nome e criação de pasta) é executada enquanto o QEMU registra toda escrita no disco. Depois, o disco é reconstruído até \textit{cada} escrita, como se a energia tivesse acabado ali, e até cada descarga do cache, com perdas sorteadas das escritas pendentes. Um estado é inválido se a estrutura está incoerente ou se algum arquivo não tem a versão antiga nem a nova, inteiras. Outros casos simulam disco cheio, lento e com erro de leitura ou de gravação.
+
+\paragraph{Reprodução.} O repositório reúne o código das duas versões, os testes que acusam cada defeito, os roteiros e as amostras brutas. Uma opção dos testes permite executá-los sobre qualquer imagem do sistema: foi assim que confirmamos que eles falham na versão inicial. São necessários apenas GCC, NASM, QEMU e Python 3. Os testes usam cópias da imagem e não alteram o disco original.
+
+\paragraph{Comparação entre versões.} ``Inicial'' é o commit \cod{ad5ae78}, e ``corrigida'', a versão final. O mesmo \cod{bench} foi incluído na inicial, para que carga e medição sejam iguais. Não comparamos tempos com xv6, Pintos, OS/161 e Nachos: eles rodam em plataformas diferentes e não têm operações equivalentes, e os números não seriam comparáveis.
+
+\section{Resultados}
+\label{sec:res}
+
+\subsection{Desempenho e carga (QP2)}
+
+\begin{table}[t]
+\caption{Medidas da versão corrigida.}
+\label{tab:med}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\hline
+\textbf{Medida (unidade)} & $\boldsymbol{n}$ & \textbf{Média} & \textbf{Mediana} & \textbf{DP} \\
+\hline
+\linha{Compilação completa (s)}{compilacao}
+\linha{Ligar até o núcleo (ms)}{boot.kernel}
+\linha{Núcleo até o shell (ms)}{boot.nucleo}
+\hline
+\linha{Ceder, sem troca (µs)}{troca0}
+\linha{Troca, 2 tarefas (µs)}{troca1}
+\linha{Troca, 25 tarefas (µs)}{troca24}
+\hline
+\linha{Escrita, 4 KB (MB/s)}{escrita4k}
+\linha{Escrita, 64 KB (MB/s)}{escrita64k}
+\linha{Escrita, 1 MB (MB/s)}{escrita1m}
+\linha{Leitura, 4 KB (MB/s)}{leitura4k}
+\linha{Leitura, 64 KB (MB/s)}{leitura64k}
+\linha{Leitura, 1 MB (MB/s)}{leitura1m}
+\hline
+\linha{Ping ao gateway (µs)}{ping}
+\linha{Download, 4 KB (ms)}{rede4k}
+\linha{Download, 64 KB (ms)}{rede64k}
+\linha{Download, 200 KB (ms)}{rede200k}
+\linha{Download, 500 KB (ms)}{rede500k}
+\hline
+\end{tabular*}
+\end{table}
+
+A Tabela~\ref{tab:med} reúne as medidas.
+
+\paragraph{Compilação, boot e memória.} A compilação completa gera um núcleo de \med{kernel.bytes} bytes. O núcleo leva \med{boot.nucleo.mediana}~ms (mediana) para iniciar todos os subsistemas e obter um endereço por DHCP. Em todas as 30 inicializações, a memória física ocupada foi a mesma: \med{ram.mb}~MB, dos quais 4~MB são a área reservada e 4~MB, o \textit{heap} inicial.
+
+\paragraph{Memória esgotada.} Pedindo blocos de 16~MB até a recusa, o sistema entregou 15 blocos (240~MB) com 256~MB de RAM, e 31 blocos (496~MB) tanto com 1.024 quanto com 2.048~MB. Cada bloco recebeu uma marca, conferida no fim: nenhuma foi sobrescrita. O resultado confirma que a memória útil para de crescer em 512~MB, mesmo que o sistema detecte mais.
+
+\paragraph{Troca de tarefa.} Com 2 tarefas, a mediana foi de \med{troca1.mediana}~µs. Ceder o processador sem outra tarefa pronta custou \med{troca0.mediana}~µs: quase todo o tempo é da interrupção e do escalonador, e não da troca em si. De 2 para 25 tarefas, a mediana passou a \med{troca24.mediana}~µs (Figura~\ref{fig:troca}). A maior mediana, com 17 tarefas, foi de \med{troca16.mediana}~µs. A pouca variação era esperada, porque o escalonador sempre percorre a tabela inteira, de 32 posições. O custo é estável, mas o limite de tarefas também é fixo.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth, height=4.3cm, xlabel={Threads além do shell}, ylabel={Tempo por cessão (µs)},
+  xtick={0,1,2,4,8,16,24}, xticklabels={0,,2,4,8,16,24}, ymin=0, enlarge x limits=0.04, ymajorgrids, grid style={gray!25, line width=.3pt},
+  axis line style={gray!60}, axis x line*=bottom, axis y line*=left, tick style={gray!60},
+  label style={font=\footnotesize, text=tinta2}, tick label style={font=\footnotesize, text=tinta2, /pgf/number format/use comma}]
+\addplot[serieA, line width=1.2pt, mark=*, mark size=2pt, error bars/.cd, y dir=both, y explicit, error bar style={line width=.6pt}]
+  table[x=n, y=mediana, y error plus=mais, y error minus=menos] {\dadosTroca};
+\end{axis}
+\end{tikzpicture}
+\caption{Mediana do tempo por cessão do processador. As barras vão do 1º ao 3º quartil (150 amostras por ponto).}
+\label{fig:troca}
+\end{figure}
+
+\paragraph{Disco.} A taxa de escrita cresce com o tamanho do arquivo, de \med{escrita4k.mediana} para \med{escrita1m.mediana}~MB/s, porque o custo fixo de cada gravação (tabela, superbloco e duas descargas do cache) se dilui. As taxas são baixas porque o driver IDE transfere cada palavra pelo processador (PIO), e cada acesso à porta sai do código traduzido pelo QEMU.
+
+\paragraph{Rede.} O ping ao gateway, respondido pelo próprio QEMU, teve mediana de \med{ping.mediana}~µs. Os downloads medianos levaram \med{rede4k.mediana}, \med{rede64k.mediana}, \med{rede200k.mediana} e \med{rede500k.mediana}~ms para 4, 64, 200 e 500~KB. O tempo cresce menos que o tamanho, porque a conexão e o primeiro pedido têm custo fixo, e a vazão mediana sobe de \med{vazao4k.mediana} para \med{vazao500k.mediana}~Mbit/s. Todos os arquivos recebidos foram conferidos byte a byte. São valores de uma rede virtual local e medem a pilha, não um enlace físico.
+
+\subsection{Falhas encontradas (QP3)}
+
+\begin{table*}[t]
+\caption{Principais falhas reveladas pelo protocolo. Todas têm teste automático em \texttt{tools/}.}
+\label{tab:falhas}
+\centering\footnotesize
+\begin{tblr}{width=\textwidth, colspec={X[1.15,l]X[1.75,l]X[1.3,l]X[1.3,l]}, row{1}={font=\bfseries}, hline{1,Z}={0.8pt}, hline{2}={0.5pt}, hline{3-9}={0.2pt,gray!50}, colsep=4pt, rowsep=1.2pt, cells={valign=t}}
+Falha & Causa & Versão inicial & Versão corrigida \\
+Threads do núcleo não executam & Quadro inicial com 8 bytes a mais: o \cod{iret} entre anéis iguais não desempilha \cod{ESP} e \cod{SS} & A thread some em menos de 0,5~s & Executa até o fim \\
+Prioridades baixas nunca executam & A maior prioridade sempre vencia, e o shell está sempre pronto & Nenhum avanço em 5~s & Em 13~s, 480~ms de CPU para a prioridade 1, e 9.800~ms para a 5 \\
+Pânico com mais de 512~MB & O alocador entregava memória que o núcleo não mapeia & Falha de página no 32º bloco de 16~MB & Alocação recusada após 31 blocos, sem pânico \\
+Corte de energia corrompe arquivos & A gravação movia os arquivos vizinhos antes de atualizar a tabela & \med{cortes.antes.ruins} de \med{cortes.antes.total} cortes inválidos & 0 de \med{cortes.depois.total} cortes inválidos \\
+Disco cheio perde dados sem aviso & O erro de gravação era ignorado & 16 cópias anunciadas, 14 no disco & 14 cópias corretas e 2 avisos de disco cheio \\
+Gravar 4~KB reescreve o disco & Toda gravação regravava todos os arquivos & \med{antes.escrita4k.mediana}~ms (mediana) & \med{depois.escrita4k.mediana}~ms (mediana) \\
+Download para por mais de 1~s & A janela TCP de 64~KB não cabia no anel de 32 descritores & \med{antes.rede200k.mediana}~ms por 200~KB; \med{antes.repetidos200k}~segmentos repetidos & \med{rede200k.mediana}~ms por 200~KB; \med{depois.repetidos200k}~repetidos \\
+Disco lento perde dados & O driver desistia após cerca de 0,1~s & Com 5 escritas/s, anuncia sucesso e deixa o disco errado & Todas as operações corretas \\
+\end{tblr}
+\end{table*}
+
+A Tabela~\ref{tab:falhas} mostra as oito falhas principais. Sete delas não produziam mensagem de erro alguma, e a compilação não emitia avisos. As observações a seguir vão além das correções.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth, height=4.9cm, xlabel={Tamanho do arquivo gravado}, ylabel={Tempo por gravação (ms)},
+  ymode=log, log origin=infty, symbolic x coords={4 KB,64 KB,1 MB}, xtick=data, enlarge x limits=0.28, ymin=1, ymax=4000, ytick={1,10,100,1000}, yticklabels={1,10,100,1.000},
+  ybar=2pt, bar width=17pt, ymajorgrids, grid style={gray!25, line width=.3pt},
+  axis line style={gray!60}, axis x line*=bottom, axis y line*=left, tick style={gray!60},
+  label style={font=\footnotesize, text=tinta2}, tick label style={font=\footnotesize, text=tinta2},
+  legend style={font=\footnotesize, draw=none, fill=none, at={(0.02,1.02)}, anchor=north west, legend columns=2, text=tinta}, legend image code/.code={\fill[#1] (0,-2.5pt) rectangle (7pt,4.5pt);},
+  nodes near coords, point meta=explicit symbolic, every node near coord/.append style={font=\scriptsize, text=tinta}]
+\addplot[fill=serieA, draw=none] table[x=t, y=antes, meta=rantes, col sep=semicolon] {\dadosEscrita};
+\addplot[fill=serieB, draw=none] table[x=t, y=depois, meta=rdepois, col sep=semicolon] {\dadosEscrita};
+\legend{Inicial, Corrigida}
+\end{axis}
+\end{tikzpicture}
+\caption{Mediana do tempo de gravação antes e depois da correção, em escala logarítmica (150 amostras por barra).}
+\label{fig:antes}
+\end{figure}
+
+\begin{table*}[t]
+\caption{Tempo (ms) das mesmas operações nas duas versões. A razão compara as medianas.}
+\label{tab:antes}
+\centering\footnotesize
+\begin{tblr}{width=\textwidth, colspec={X[l]Q[r]Q[r]Q[r]Q[r]Q[r]Q[r]Q[r]Q[r]Q[r]}, row{1,2}={font=\bfseries}, hline{1,Z}={0.8pt}, hline{3}={0.5pt}, hline{6}={0.2pt,gray}, hline{2}={2-5}{0.3pt,l=-0.5,r=-0.5}, hline{2}={6-9}{0.3pt,l=-0.5,r=-0.5}, cell{1}{2}={c=4}{c}, cell{1}{6}={c=4}{c}, colsep=6pt, rowsep=1pt}
+ & Versão inicial & & & & Versão corrigida & & & & \\
+Operação & $n$ & Média & Mediana & DP & $n$ & Média & Mediana & DP & Razão \\
+Gravar 4 KB & \med{antes.escrita4k.n} & \med{antes.escrita4k.media} & \med{antes.escrita4k.mediana} & \med{antes.escrita4k.dp} & \med{depois.escrita4k.n} & \med{depois.escrita4k.media} & \med{depois.escrita4k.mediana} & \med{depois.escrita4k.dp} & \med{razao.escrita4k} \\
+Gravar 64 KB & \med{antes.escrita64k.n} & \med{antes.escrita64k.media} & \med{antes.escrita64k.mediana} & \med{antes.escrita64k.dp} & \med{depois.escrita64k.n} & \med{depois.escrita64k.media} & \med{depois.escrita64k.mediana} & \med{depois.escrita64k.dp} & \med{razao.escrita64k} \\
+Gravar 1 MB & \med{antes.escrita1m.n} & \med{antes.escrita1m.media} & \med{antes.escrita1m.mediana} & \med{antes.escrita1m.dp} & \med{depois.escrita1m.n} & \med{depois.escrita1m.media} & \med{depois.escrita1m.mediana} & \med{depois.escrita1m.dp} & \med{razao.escrita1m} \\
+Baixar 4 KB & \med{antes.rede4k.n} & \med{antes.rede4k.media} & \med{antes.rede4k.mediana} & \med{antes.rede4k.dp} & \med{depois.rede4k.n} & \med{depois.rede4k.media} & \med{depois.rede4k.mediana} & \med{depois.rede4k.dp} & \med{razao.rede4k} \\
+Baixar 64 KB & \med{antes.rede64k.n} & \med{antes.rede64k.media} & \med{antes.rede64k.mediana} & \med{antes.rede64k.dp} & \med{depois.rede64k.n} & \med{depois.rede64k.media} & \med{depois.rede64k.mediana} & \med{depois.rede64k.dp} & \med{razao.rede64k} \\
+Baixar 200 KB & \med{antes.rede200k.n} & \med{antes.rede200k.media} & \med{antes.rede200k.mediana} & \med{antes.rede200k.dp} & \med{depois.rede200k.n} & \med{depois.rede200k.media} & \med{depois.rede200k.mediana} & \med{depois.rede200k.dp} & \med{razao.rede200k} \\
+Baixar 500 KB & \med{antes.rede500k.n} & \med{antes.rede500k.media} & \med{antes.rede500k.mediana} & \med{antes.rede500k.dp} & \med{depois.rede500k.n} & \med{depois.rede500k.media} & \med{depois.rede500k.mediana} & \med{depois.rede500k.dp} & \med{razao.rede500k} \\
+\end{tblr}
+\end{table*}
+
+A Tabela~\ref{tab:antes} compara as operações medidas nas duas versões. Nem tudo melhorou: a mediana do ping subiu de \med{antes.ping.mediana} para \med{ping.mediana}~µs, um custo que as demais medidas não revelam e cuja causa não investigamos.
+
+\textbf{Gravar pouco custava o mesmo que gravar tudo.} Na versão inicial, cada gravação regravava todos os arquivos, inclusive um de 1~MB já existente. Por isso, gravar 4~KB levava \med{antes.escrita4k.mediana}~ms, quase o tempo de gravar 1~MB na versão corrigida (Figura~\ref{fig:antes}). A correção eliminou esse custo e, com ele, a janela em que um corte de energia atingia arquivos vizinhos: desempenho e segurança tinham a mesma causa.
+
+\textbf{O corte exaustivo encontra o que o corte aleatório pode perder.} Encerrar o QEMU em momentos aleatórios corrompeu o disco em 6 de 12 tentativas na versão inicial. A reconstrução após cada escrita examinou \med{cortes.antes.total} estados, dos quais \med{cortes.antes.ruins} eram inválidos (\med{cortes.antes.pct}\%). Na versão corrigida, os \med{cortes.depois.total} cortes e os \med{cortes.depois.perdas} casos com perda de escritas pendentes deixaram o disco válido.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth, height=4.9cm, xlabel={Tamanho do arquivo baixado}, ylabel={Tempo por download (ms)},
+  ymode=log, log origin=infty, symbolic x coords={4 KB,64 KB,200 KB,500 KB}, xtick=data, enlarge x limits=0.18, ymin=1, ymax=20000, ytick={1,10,100,1000,10000}, yticklabels={1,10,100,1.000,10.000},
+  ybar=2pt, bar width=15pt, ymajorgrids, grid style={gray!25, line width=.3pt},
+  axis line style={gray!60}, axis x line*=bottom, axis y line*=left, tick style={gray!60},
+  label style={font=\footnotesize, text=tinta2}, tick label style={font=\footnotesize, text=tinta2},
+  legend style={font=\footnotesize, draw=none, fill=none, at={(0.02,1.02)}, anchor=north west, legend columns=2, text=tinta}, legend image code/.code={\fill[#1] (0,-2.5pt) rectangle (7pt,4.5pt);},
+  nodes near coords, point meta=explicit symbolic, every node near coord/.append style={font=\scriptsize, text=tinta}]
+\addplot[fill=serieA, draw=none] table[x=t, y=antes, meta=rantes, col sep=semicolon] {\dadosRede};
+\addplot[fill=serieB, draw=none] table[x=t, y=depois, meta=rdepois, col sep=semicolon] {\dadosRede};
+\legend{Inicial, Corrigida}
+\end{axis}
+\end{tikzpicture}
+\caption{Mediana do tempo de download antes e depois da correção, em escala logarítmica (30 amostras por barra).}
+\label{fig:rede}
+\end{figure}
+
+\textbf{A causa pode não ser a esperada.} Na versão inicial, downloads de 4 e 64~KB não tinham pausas longas, mas todos os de 200 e 500~KB paravam por mais de 1~s (Figura~\ref{fig:rede}). Supusemos que receber quadros por interrupção eliminaria as pausas nos downloads. A Tabela~\ref{tab:var} mostra cada mudança isolada. A interrupção sozinha manteve a maior pausa em \med{var.so_interrupcao.pausa.max}~ms. O que a eliminou foi o anel de recepção maior: o servidor envia a janela TCP inteira de uma vez, cerca de 48 quadros, mais do que os 32 descritores do anel original. O anel maior, por sua vez, expôs outro defeito: sem avisar ao servidor que o \textit{buffer} esvaziou, a transferência fica parada por segundos. Sem o experimento, o artigo atribuiria o ganho à mudança errada.
+
+\begin{table}[t]
+\caption{Efeito de cada mudança na rede, em downloads de 200~KB. As três primeiras já incluem o aviso de janela livre.}
+\label{tab:var}
+\centering\footnotesize
+\begin{tblr}{width=\columnwidth, colspec={X[l]Q[r]Q[r]Q[r]}, row{1}={font=\bfseries}, hline{1,Z}={0.8pt}, hline{2}={0.5pt}, colsep=3pt, rowsep=1pt}
+Versão & $n$ & Mediana (ms) & Maior pausa (ms) \\
+Só interrupção & \med{var.so_interrupcao.n} & \med{var.so_interrupcao.mediana} & \med{var.so_interrupcao.pausa.max} \\
+Só mais vagas fora de ordem & \med{var.so_vagas.n} & \med{var.so_vagas.mediana} & \med{var.so_vagas.pausa.max} \\
+Só anel de 256 descritores & \med{var.so_anel.n} & \med{var.so_anel.mediana} & \med{var.so_anel.pausa.max} \\
+Tudo, sem interrupção & \med{var.tudo_sem_interrupcao.n} & \med{var.tudo_sem_interrupcao.mediana} & \med{var.tudo_sem_interrupcao.pausa.max} \\
+Tudo, sem aviso de janela & \med{var.tudo_sem_aviso.n} & \med{var.tudo_sem_aviso.mediana} & \med{var.tudo_sem_aviso.pausa.max} \\
+Tudo & \med{rede200k.n} & \med{rede200k.mediana} & \med{pausa200k.max} \\
+\end{tblr}
+\end{table}
+
+\textbf{Erros simulados revelam decisões ausentes.} Quatro defeitos só surgiram com discos que falham ou que não pertencem ao migOS (Tabela~\ref{tab:erros}). Nos três primeiros, o código tratava ``não reconheci'' ou ``não consegui ler'' como ``está vazio''.
+
+\begin{table}[t]
+\caption{Defeitos revelados por erros simulados. Na versão corrigida, o sistema avisa e preserva os arquivos.}
+\label{tab:erros}
+\centering\footnotesize
+\begin{tblr}{width=\columnwidth, colspec={X[1,l]X[1.15,l]}, row{1}={font=\bfseries}, hline{1,Z}={0.8pt}, hline{2}={0.5pt}, hline{3-5}={0.2pt,gray!50}, colsep=3pt, rowsep=1.2pt, cells={valign=t}}
+Situação & Versão inicial \\
+Boot por pendrive em um computador com outro sistema & Grava no disco do computador já no boot \\
+Erro ao ler o superbloco ou a tabela & Formata o disco e apaga os arquivos \\
+Arquivo que não pode ser lido & É apagado na gravação seguinte \\
+Erro no último setor de uma gravação & Anuncia sucesso \\
+\end{tblr}
+\end{table}
+
+\textbf{O ambiente também falha.} Sem uma opção de áudio, o QEMU no Windows entrega cerca de 65 das 100 interrupções por segundo do temporizador, o que distorce toda medida feita dentro do sistema. A frequência que o núcleo estima no boot, em 50~ms, variou de \med{mhz.min} a \med{mhz.max}~MHz em 30 inicializações e, em um ensaio com o hospedeiro ocupado, chegou a 4.098~MHz, erro de 57\%. Por isso o protocolo confere o relógio antes de medir e calibra o TSC por 1~s.
+
+\subsection{Um defeito em detalhe}
+
+A primeira falha da Tabela~\ref{tab:falhas} ilustra o valor didático do conjunto. Para criar uma thread, o núcleo monta na pilha dela um quadro igual ao que uma interrupção deixaria, e a primeira troca ``retorna'' para ele com \cod{iret}. O código usava a mesma estrutura para threads do núcleo e processos do anel 3 (trecho simplificado):
+
+{\footnotesize
+\begin{verbatim}
+ // defeito: conta useresp e ss, que nao sao
+ // desempilhados quando o anel nao muda
+-frame = sizeof(registers_t);
++frame = sizeof(registers_t) - 8;
+\end{verbatim}
+}
+
+No x86, o \cod{iret} só desempilha o ponteiro de pilha (\cod{ESP}) e seu segmento (\cod{SS}) quando há mudança de anel. Entre anéis iguais, os 8 bytes a mais deslocavam a pilha, a função de entrada era lida como nula e a thread terminava sem executar. Nada falhava de modo visível: a thread era criada, recebia um identificador e sumia da lista em menos de meio segundo. O teste que a revelou apenas pergunta, repetidamente, se ela ainda existe. O erro une três assuntos que os livros costumam separar: níveis de privilégio, formato da pilha e criação de threads.
+
+\subsection{Execução prolongada}
+
+Quatro máquinas virtuais executaram operações sorteadas por \med{estab.minutos} minutos cada, incluindo violações de proteção propositais (Tabela~\ref{tab:estab}). Foram \med{estab.total} operações, sem nenhuma falha nem pânico. A memória livre caiu em três etapas de cerca de 1~MB, quando o \textit{heap} cresceu para as cópias de arquivos, e não diminuiu mais a partir do 18º minuto em nenhuma das máquinas. Não há sinal de vazamento, embora 30 minutos não bastem para excluir vazamentos lentos.
+
+\begin{table}[t]
+\caption{Operações na execução prolongada.}
+\label{tab:estab}
+\centering\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrr@{}}
+\hline
+\textbf{Operação} & \textbf{Execuções} & \textbf{Falhas} \\
+\hline
+\linhasEstab
+\hline
+\end{tabular*}
+\end{table}
+
+\section{Discussão}
+\label{sec:disc}
+
+\paragraph{Uso no ensino.} A Tabela~\ref{tab:aula} propõe cinco atividades. Quatro delas partem de uma falha real da versão inicial, e o teste correspondente diz se a correção funciona, no espírito dos testes públicos do Pintos. O estudante recebe o código com o defeito, reproduz a falha, propõe a correção e a confere com o teste. O roteiro ainda não foi aplicado, e por isso não afirmamos que o migOS melhora a aprendizagem.
+
+\begin{table}[t]
+\caption{Atividades propostas, ainda não aplicadas em sala.}
+\label{tab:aula}
+\centering\footnotesize
+\begin{tblr}{width=\columnwidth, colspec={Q[l,1.72cm]X[l]Q[l,2.75cm]}, row{1}={font=\bfseries}, hline{1,Z}={0.8pt}, hline{2}={0.5pt}, hline{3-6}={0.2pt,gray!50}, colsep=3pt, rowsep=1.2pt, cells={valign=t}}
+Tema & Atividade & Verificação \\
+Inicialização & Seguir o núcleo do disco até 1~MB e explicar a área temporária & Depurador do QEMU \\
+Memória & Explicar o pânico acima de 512~MB e corrigi-lo & \cod{teste\_fase1.py memoria\_1024} \\
+Escalonamento & Evitar que tarefas de baixa prioridade fiquem sem CPU & \cod{teste\_fase1.py escalonador} \\
+Arquivos & Tornar a gravação resistente a cortes de energia & \cod{teste\_fase2.py cortes\_exaustivos} \\
+Rede & Achar, na captura de pacotes, a causa da pausa no download & \cod{teste\_fase3.py downloads} \\
+\end{tblr}
+\end{table}
+
+\paragraph{Avaliação educacional planejada.} O próximo passo é um estudo piloto com uma turma da disciplina de Sistemas Operacionais. O delineamento previsto tem três instrumentos: um questionário de conhecimentos sobre os cinco temas, aplicado antes e depois das atividades; o desempenho nos exercícios, medido pelos testes automáticos e pelo tempo até a solução; e um questionário de percepção. Com uma só turma e sem grupo de controle, o estudo poderá indicar viabilidade e problemas do material, mas não efeito causal. A coleta depende da avaliação do comitê de ética e do consentimento dos participantes.
+
+\paragraph{Relação com trabalhos próximos.} O feSO \citep{lustosa2018} é o antecedente nacional mais próximo: também para x86 e com material em português. Ele isola melhor os drivers, fora do núcleo, e usa vários processadores, enquanto o migOS dispensa o GRUB e acrescenta rede e interface gráfica. O Proto \citep{choe2025} compartilha a ideia de motivar pelo resultado visível, e está à frente em método de ensino e em uso de hardware real. O que este trabalho acrescenta aos dois é a avaliação por falhas, com a versão defeituosa, a corrigida e os testes publicados lado a lado.
+
+\paragraph{Lições para projetos semelhantes.} Três práticas se mostraram úteis e não dependem do migOS. Primeira: testar o que o sistema \textit{anuncia} contra o que está no disco, lido por um programa externo, porque as mensagens de sucesso eram justamente o que falhava. Segunda: conferir o relógio antes de qualquer medida em emulador. Terceira: isolar cada mudança antes de explicar um ganho, já que a explicação intuitiva estava errada.
+
+\paragraph{Abrangência e tamanho.} O núcleo básico do migOS tem \med{linhas.nucleo} linhas, tamanho próximo ao do núcleo do xv6 (4.509). O restante é o preço da abrangência: drivers, rede, interface e aplicações. Para o ensino, isso sugere usar o núcleo básico em um curso introdutório e as demais partes em projetos ou em disciplinas de redes.
+
+\paragraph{Portabilidade.} O código específico de x86 está concentrado na inicialização, em \cod{kernel/arch/i386} e em parte dos drivers, mas nenhuma outra arquitetura foi testada. Tratamos a portabilidade como hipótese, não como resultado.
+
+\section{Limitações}
+\label{sec:lim}
+
+\textbf{Validade externa.} Tudo foi medido em um só computador hospedeiro e no QEMU. O sistema não foi avaliado em máquina real, e o driver SATA não foi exercitado. \textbf{Validade interna.} O hospedeiro executa outros processos, o que explica os desvios padrão altos em medidas curtas; mediana e quartis reduzem o efeito, mas não o eliminam. Os autores desenvolveram o sistema e os testes, e podem ter deixado de testar o que não imaginaram. \textbf{Validade de constructo.} Linhas de código medem tamanho, não dificuldade de compreensão. \textbf{Do sistema.} O MIGFS não compacta o espaço livre, o \textit{heap} não devolve memória e o TLS não autentica o servidor.
+
+\section{Conclusão}
+\label{sec:conc}
+
+O migOS mostra que um projeto de graduação pode cobrir, com código próprio, o caminho do setor de boot a uma página HTTPS. Em relação a xv6, Pintos, OS/161 e Nachos, ele se distingue pela rede e pela interface gráfica, e perde em concisão, suporte a processos e maturidade didática (QP1). A troca de tarefa se manteve estável até o maior número de threads testado, e o disco e a rede são limitados por escolhas identificáveis, como a transferência por PIO (QP2). O protocolo de falhas foi o resultado mais útil: revelou defeitos graves em um sistema que parecia funcionar, e os testes não os encontraram mais após as correções (QP3).
+
+Como trabalhos futuros, pretendemos aplicar as atividades em um estudo piloto na disciplina de Sistemas Operacionais, repetir as medidas em computadores reais e validar certificados no cliente TLS.
+
+\begin{declarations}
+
+\begin{contributions}
+MP desenvolveu o sistema, realizou os experimentos e escreveu o manuscrito. MAD orientou a pesquisa e definiu os critérios de comparação e as métricas. Todos os autores leram e aprovaram o manuscrito final.
+\end{contributions}
+
+\begin{interests}
+Os autores declaram que não têm nenhum conflito de interesses.
+\end{interests}
+
+\begin{materials}
+O código-fonte, os roteiros dos experimentos (\cod{tools/}) e os dados coletados (\cod{dados/}) estão disponíveis em \url{https://github.com/miguelGoncalvss/MigSO}. Para repetir: \cod{build.ps1 -NoRun -DirectBoot}, \cod{python tools/experimentos.py} e \cod{python tools/analisar.py}.
+\end{materials}
+
+\begin{furtherinformation}
+A pesquisa não envolveu seres humanos. A ferramenta de IA generativa Claude (Anthropic) foi usada na correção de defeitos do sistema, na escrita dos roteiros de teste e de análise, na verificação das referências e na redação deste texto, incluindo tabelas e gráficos. Os autores são responsáveis por todo o conteúdo.
+\end{furtherinformation}
+
+\end{declarations}
+
+\bibliographystyle{apalike-sol}
+\bibliography{refs}
+
+\end{document}

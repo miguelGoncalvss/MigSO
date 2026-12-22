@@ -14,6 +14,7 @@
 #include <kernel/kheap.h>
 #include <kernel/vmm.h>
 #include <kernel/task.h>
+#include <kernel/bench.h>
 #include <kernel/syscall.h>
 #include <kernel/sysconfig.h>
 #include <libc/syscall.h>
@@ -190,8 +191,19 @@ static void print_meminfo(void) {
     vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
     vga_puts("================ MEMORIA FISICA (PMM) ================\n");
 
+    size_t detected_ram = pmm_get_detected_memory();
     vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
-    vga_puts("  RAM Total:        ");
+    vga_puts("  RAM Detectada:    ");
+    vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+    itoa((int)(detected_ram / (1024 * 1024)), buf, 10);
+    vga_puts(buf);
+    vga_puts(" MB (");
+    itoa((int)(detected_ram / 1024), buf, 10);
+    vga_puts(buf);
+    vga_puts(" KB)\n");
+
+    vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
+    vga_puts("  RAM Gerenciada:   ");
     vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
     itoa((int)(total_ram / (1024 * 1024)), buf, 10);
     vga_puts(buf);
@@ -368,6 +380,15 @@ static void cmd_cd(const char* args) {
     }
 }
 
+// Avisa sobre disco cheio ou falha de disco. Devolve 0 se 'ret' for outro erro
+static int print_disk_error(int ret) {
+    if (ret != MIGFS_ERR_NOSPACE && ret != MIGFS_ERR_IO) return 0;
+    vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
+    vga_puts((ret == MIGFS_ERR_NOSPACE) ? "[ERRO] Disco cheio: nada foi gravado nem alterado.\n"
+                                        : "[ERRO] Falha no disco: a operacao nao foi concluida.\n");
+    return 1;
+}
+
 static void cmd_mkdir(const char* args) {
     while (*args == ' ') args++;
     if (*args == '\0') {
@@ -390,7 +411,7 @@ static void cmd_mkdir(const char* args) {
         vga_puts("mkdir: pasta '");
         vga_puts(target);
         vga_puts("' ja existe.\n");
-    } else {
+    } else if (!print_disk_error(ret)) {
         vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         vga_puts("Erro ao criar pasta (tabela cheia ou limite atingido).\n");
     }
@@ -418,7 +439,7 @@ static void cmd_rmdir(const char* args) {
         vga_puts("rmdir: a pasta '");
         vga_puts(target);
         vga_puts("' nao esta vazia! Remova os arquivos internos antes.\n");
-    } else {
+    } else if (!print_disk_error(ret)) {
         vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         vga_puts("rmdir: pasta '");
         vga_puts(target);
@@ -471,7 +492,7 @@ static void cmd_mv(const char* args) {
     } else if (ret == -2) {
         vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         vga_puts("Erro: arquivo de origem eh protegido somente leitura [RO]!\n");
-    } else {
+    } else if (!print_disk_error(ret)) {
         vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         vga_puts("Erro ao mover/renomear arquivo ou pasta.\n");
     }
@@ -519,7 +540,7 @@ static void cmd_cp(const char* args) {
         vga_puts("' -> '");
         vga_puts(dest);
         vga_puts("'\n");
-    } else {
+    } else if (!print_disk_error(ret)) {
         vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         vga_puts("Erro ao copiar arquivo.\n");
     }
@@ -734,7 +755,7 @@ static void cmd_touch(const char* args) {
             vga_puts(target);
             vga_puts("' criado com sucesso.\n");
         }
-    } else {
+    } else if (!print_disk_error(ret)) {
         vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         vga_puts("Erro ao executar touch no arquivo.\n");
     }
@@ -771,7 +792,7 @@ static void cmd_write(const char* args) {
         vga_puts("Erro: o arquivo '");
         vga_puts(filename);
         vga_puts("' eh somente leitura [RO]!\n");
-    } else {
+    } else if (!print_disk_error(ret)) {
         vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         vga_puts("Erro ao gravar dados no arquivo.\n");
     }
@@ -807,7 +828,7 @@ static void cmd_rm(const char* args) {
         vga_puts("Erro: o arquivo '");
         vga_puts(args);
         vga_puts("' eh protegido contra exclusao [RO]!\n");
-    } else {
+    } else if (!print_disk_error(ret)) {
         vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
         vga_puts("rm: arquivo '");
         vga_puts(args);
@@ -1184,6 +1205,11 @@ void shell_execute(const char* command) {
         { "browser",  cmd_browser  },
         { "web",      cmd_browser  },
         { "migweb",   cmd_browser  },
+        { "search",   cmd_search   },
+        { "migsearch",cmd_search   },
+        { "crawl",    cmd_crawl    },
+        { "index",    cmd_index    },
+        { "bench",    cmd_bench    },
     };
 
     for (size_t i = 0; i < sizeof(hw_cmd_table) / sizeof(hw_cmd_table[0]); i++) {
@@ -1244,6 +1270,7 @@ void shell_execute(const char* command) {
         vga_puts("  ps / tasks / top    - Exibe tabela de processos ativos no Preemptive Scheduler\n");
         vga_puts("  kill <pid>          - Encerra um processo pelo seu identificador unico (PID)\n");
         vga_puts("  spawn / kthread [n] - Cria uma thread de Kernel em background (Ring 0)\n");
+        vga_puts("  bench <medida>      - Medidas e cargas de teste (sem argumento, lista as opcoes)\n");
         vga_puts("  ring3 / userdemo    - Cria processo isolado em Ring 3 usando Syscalls (int 0x80)\n");
         vga_puts("  faultdemo / segfault- Demonstra isolamento de falha (#PF) em Ring 3 sem panic\n");
         vga_puts("  gpfdemo             - Demonstra protecao contra instrucao privilegiada em Ring 3\n");
@@ -1270,6 +1297,7 @@ void shell_execute(const char* command) {
         vga_puts("  shark / tcpdump     - Analisador de pacotes estilo Wireshark (camadas + hex)\n");
         vga_puts("  curl / wget <url>   - Cliente HTTP/HTTPS (TLS 1.2 bare-metal) e download\n");
         vga_puts("  browser / web [url] - Abre o navegador grafico migBrowser (HTTPS bare-metal)\n");
+        vga_puts("  search / crawl / index - Motor de busca migSearch (BM25 + Crawler + MIGFS)\n");
         vga_puts("  e820 / ahci / power - Mapa RAM E820, SATA AHCI e perfil energia CPU\n");
         vga_puts("  lsblk / setup       - Lista discos IDE/SATA e abre Instalador migOS\n");
         vga_puts("  top / nice <pid><p> - Monitor ao vivo de CPU/RAM/GPU e prioridade\n");
@@ -1382,7 +1410,7 @@ void shell_execute(const char* command) {
         if (ret == 0) {
             vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
             vga_puts("[OK] Dados persistidos no disco com sucesso!\n");
-        } else {
+        } else if (!print_disk_error(ret)) {
             vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
             vga_puts("[ERRO] Falha ao sincronizar com o disco ATA.\n");
         }

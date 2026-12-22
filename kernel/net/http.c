@@ -342,7 +342,8 @@ void http_resolve_url(const char* base_url, const char* rel_url, char* out, size
     if (!rel_url) return;
     while (*rel_url == ' ') rel_url++;
 
-    if (ci_starts_with(rel_url, "http://") || ci_starts_with(rel_url, "https://") || ci_starts_with(rel_url, "about:")) {
+    if (ci_starts_with(rel_url, "http://") || ci_starts_with(rel_url, "https://") ||
+        ci_starts_with(rel_url, "about:") || ci_starts_with(rel_url, "migfs://")) {
         strncpy(out, rel_url, out_sz - 1);
         out[out_sz - 1] = '\0';
         return;

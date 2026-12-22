@@ -17,6 +17,10 @@
 #define MIGFS_FILE_TABLE_SECTORS 8      // 64 arquivos * 64 bytes = 4096 bytes = 8 setores
 #define MIGFS_DATA_START_LBA 1035
 
+// Erros de gravacao: a operacao nao teve efeito, nem no disco nem na RAM
+#define MIGFS_ERR_NOSPACE    (-5)       // Sem area livre continua que comporte o arquivo
+#define MIGFS_ERR_IO         (-6)       // Falha de leitura ou gravacao no disco
+
 // Flags do Superbloco (distingue Midia de Instalacao vs Disco Instalado)
 #define MIGFS_SB_FLAG_INSTALL_MEDIA  0x01
 #define MIGFS_SB_FLAG_INSTALLED      0x02
@@ -53,6 +57,7 @@ typedef struct migfs_file {
     char* data;
     uint32_t flags;
     int in_use;
+    int dirty;                     // Conteudo alterado na RAM e ainda nao gravado no disco
     uint32_t created_time;
     uint32_t modified_time;
 } migfs_file_t;

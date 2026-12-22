@@ -512,7 +512,7 @@ void net_poll(void) {
     g_net.speed_mbps  = e1000_get_speed_mbps();
     g_net.full_duplex = e1000_is_full_duplex();
 
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < E1000_NUM_RX_DESC; i++) {
         int len = e1000_poll_packet(g_rx_frame, sizeof(g_rx_frame));
         if (len <= 0) break;
         handle_rx_frame(g_rx_frame, (uint16_t)len);

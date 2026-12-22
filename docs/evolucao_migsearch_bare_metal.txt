@@ -1,0 +1,291 @@
+================================================================================
+  migOS v0.6 - MOTOR DE BUSCA BARE-METAL (migSearch v1.0)
+  Registro Tecnico Completo: Arquitetura, Implementacao e Validacao E2E
+  Data: 18/12/2026
+  Diretorio: docs/evolucao_migsearch_bare_metal.txt
+================================================================================
+
+1. VISAO GERAL E OBJETIVO
+--------------------------------------------------------------------------------
+Nesta etapa do migOS, projetamos e implementamos o migSearch v1.0: um motor de
+busca 100% bare-metal em C freestanding, embutido diretamente no kernel x86
+(IA-32), sem bibliotecas externas (sem POSIX, sem libm, sem SQLite).
+
+O objetivo foi implementar, do zero, os 6 pilares classicos de um Search Engine
+real dentro das restricoes de um sistema operacional proprio:
+  1) Coleta / Rastejamento (Mini-Crawler HTTP/HTTPS + Indexador MIGFS +
+     Auto-indexacao de paginas visitadas no migBrowser);
+  2) Extracao e Normalizacao de Texto (parser HTML, entidades, UTF-8 -> ASCII,
+     stopwords PT-BR/EN e stemming conservador);
+  3) Indice Invertido em RAM (KHeap) com persistencia binaria em disco;
+  4) Ranqueamento moderno com BM25 em ponto fixo inteiro + PageRank sobre o
+     grafo de links descobertos;
+  5) Processamento de consultas com operadores (type:, site:, -termo),
+     geracao de snippets destacados e Instant Answers (calculadora, conversor
+     de bases e guia de comandos do migOS);
+  6) Interface integrada tanto na GUI grafica do migBrowser (about:search e
+     migfs:///) quanto no terminal CLI (comandos search, crawl e index).
+
+
+2. DECISOES DE ENGENHARIA E RESTRICOES DO KERNEL
+--------------------------------------------------------------------------------
+Antes de escrever codigo, levantamos as restricoes reais do migOS v0.6:
+
+  - Teto do binário do kernel: 491.520 bytes (480 KB, definido por
+    TOTAL_CHUNKS = 15 em boot/stage2.asm e MIGFS_SUPER_LBA = 1025 em
+    include/fs/migfs.h). Antes do migSearch o kernel tinha 378.484 B (~113 KB
+    livres). Apos o migSearch ficou em 424.852 / 491.520 B (~66 KB livres).
+  - Zero bloat em .bss estatico: todas as tabelas grandes do indice (docs,
+    vocabulario, postings e arestas) sao alocadas dinamicamente no KHeap
+    (total ~845 KB dos 255 MB de RAM disponiveis).
+  - Limite de arquivos do MIGFS (MIGFS_MAX_FILES = 64): para nao consumir
+    multiplos slots de arquivo, TODO o indice persistido e compactado em um
+    UNICO arquivo binario: /migsearch.idx.
+  - Compilacao freestanding sem libm (-m32 -ffreestanding -mno-sse -mno-sse2):
+    nao existem funcoes log(), exp() ou divisao 64-bit libgcc (__udivdi3).
+    Por isso, tanto o BM25 quanto o PageRank foram escritos em aritmetica
+    inteira de ponto fixo (escala Q10 = 1024), usando apenas inteiros 32-bit
+    e deslocamentos de bits.
+
+
+3. ARQUITETURA E MODULOS CRIADOS
+--------------------------------------------------------------------------------
+Criamos o novo subsistema kernel/search/ e include/search/ composto por 4
+arquivos:
+
+  [A] include/search/migsearch.h
+      Define a API publica, constantes de capacidade e estruturas de dados:
+        - MIGSEARCH_MAX_DOCS     = 256
+        - MIGSEARCH_MAX_TERMS    = 4096 (tabela hash de 8192 buckets)
+        - MIGSEARCH_MAX_POSTINGS = 32768
+        - MIGSEARCH_MAX_RESULTS  = 24
+        - Tipos de origem: MSEARCH_SRC_MIGFS (1), MSEARCH_SRC_WEB_VISIT (2),
+          MSEARCH_SRC_CRAWL (3).
+        - Structs: msearch_doc_t, msearch_result_t, msearch_instant_t,
+          msearch_query_out_t, msearch_stats_t, msearch_crawl_stats_t.
+
+  [B] kernel/search/search_index.c
+      Nucleo do motor de busca:
+        1. Tabela Hash de Termos (Open Addressing + FNV-1a 32-bit):
+           Mapeia cada termo normalizado para uma lista encadeada de postings
+           em um pool plano no KHeap (insercao O(1) durante a indexacao).
+           Cada posting guarda: doc_id, tf_body, tf_title e first_pos.
+           Reindexar uma URL ja existente atualiza o documento in-place,
+           removendo postings antigos sem duplicar entradas.
+        2. Pipeline Linguistico Freestanding:
+           - Normalizacao UTF-8 -> ASCII (acentos PT-BR como a/c/e/i/o/u e
+             pontuacao Unicode convertidos para a fonte 8x8);
+           - Quebra em tokens alfanumericos (2 a 27 chars, lowercase);
+           - Lista de ~100 stopwords (PT-BR e EN) para reduzir ruido e
+             economizar ~35% de postings;
+           - Stemming conservador para plurais simples (-s em palavras >= 5
+             letras, preservando siglas tecnicas como https, migfs, migos).
+        3. Algoritmo BM25 em Ponto Fixo (Q10, escala 1024):
+           - Aproximacao inteira fixed_ln_q10() baseada em MSB (log2 inteiro)
+             + polinomio quadratico da mantissa * ln(2) (erro < 1%);
+           - Parametros classicos: k1 = 1.2 (1229/1024), b = 0.75 (768/1024);
+           - Peso diferenciado para titulo e URL: tf_eff = tf_body + 3*tf_title;
+           - Bonus de cobertura (+35% quando todos os termos da consulta
+             aparecem no documento) e bonus de proximidade quando first_pos
+             dos termos fica a <= 12 posicoes de distancia.
+        4. Grafo de Links & PageRank Inteiro:
+           - Armazena ate 1024 arestas direcionadas (src_doc -> dst_doc);
+           - Executa 5 iteracoes de PageRank com damping d = 0.85 (870/1024)
+             e redistribuicao de "dangling nodes" (nos sem links de saida),
+             mantendo a media proxima de 1.00 e elevando documentos citados
+             por outros links (ex.: PR 1.66 em paginas muito referenciadas).
+        5. Parser de Consultas & Instant Answers:
+           - Operadores: site:<trecho>, type:local, type:web e -exclusao;
+           - Calculadora aritmetica recursiva (+, -, *, /, %, parenteses e
+             literais hex 0x...) acionada por "= expr", "calc expr" ou
+             expressao matematica pura (ex.: =(1024*480)/512 -> 960 / 0x3c0);
+           - Conversor de base automatico: 0xFF, hex <N>, bin <N>;
+           - Cartoes de referencia rapida: cmd <comando> (search, crawl,
+             index, browser, curl, shark, fw, privacy, ifconfig, ping, migfs).
+        6. Gerador de Snippets HTML:
+           Centraliza uma janela de ~190 chars ao redor da primeira ocorrencia
+           de um termo buscado e destaca os termos casados em <b>...</b>.
+        7. Persistencia Binaria em /migsearch.idx:
+           Formato compacto versionado:
+             [Header 32 B: magic "MSCH", version=1, contadores, checksum FNV-1a]
+             [Tabela msearch_doc_t]
+             [Tabela compactada de termos com posting_offset contiguo]
+             [Bloco contiguo de postings de 8 bytes cada]
+           Validado automaticamente no boot via migsearch_load().
+
+  [C] kernel/search/search_crawl.c
+      Coleta de conteudo (local e Web):
+        1. Extrator HTML Freestanding:
+           Remove comentarios <!-- -->, <script>, <style>, <noscript> e <svg>,
+           decodifica entidades (&amp;, &lt;, &gt;, &quot;, &nbsp;, &#...),
+           extrai <title>, texto limpo e links <a href="..."> resolvidos via
+           http_resolve_url().
+        2. Indexador MIGFS (migsearch_index_migfs):
+           Varre os 64 slots do MIGFS via migfs_get_file_by_index(), ignora
+           binarios (.sav, .gb, .wad, imagens, migsearch.idx e arquivos com
+           bytes nulos) e indexa arquivos de texto/config/HTML sob URLs
+           virtuais "migfs:///<caminho>".
+        3. Mini-Crawler Bare-Metal BFS (migsearch_crawl):
+           - Fila BFS (URL Frontier de ate 64 URLs, tabela de ate 128 hashes
+             visitados), profundidade 0..2, teto de ate 32 paginas;
+           - Parser leve de /robots.txt (respeita regras Disallow sob
+             User-agent: *);
+           - Restrito ao mesmo dominio por padrao (flag -ext libera externos);
+           - Aceita apenas text/html e text/plain, reutilizando toda a pilha
+             HTTP/1.1 + HTTPS TLS 1.2 + gzip + redirects do migOS;
+           - Verifica teclado (ESC ou Ctrl+C) entre paginas para abortar com
+             seguranca sem travar o sistema;
+           - Ao finalizar, resolve todas as arestas pendentes no grafo de
+             links, recalcula o PageRank e persiste em /migsearch.idx.
+
+  [D] kernel/search/search_html.c
+      Frontend Web dinamico para o migBrowser (esquema about:search):
+        - about:search              : Pagina inicial com busca, estatisticas
+                                      do indice e exemplos clicaveis;
+        - about:search?q=...        : Card Instant Answer + resultados BM25 +
+                                      badges [LOCAL]/[WEB]/[CRAWL] + scores +
+                                      snippets destacados + fallback 1 clique
+                                      para DuckDuckGo Lite (HTTPS) e FrogFind;
+        - about:search?mode=crawl   : Formulario grafico para disparar o
+                                      mini-crawler direto do navegador + seeds
+                                      rapidas (CERN 1991, example.com, httpbin);
+        - about:search?stats=1      : Painel de diagnostico (RAM, disco, docs,
+                                      tokens, PageRank e acoes rapidas);
+        - about:search?action=...   : reindex, save, clear e toggle_auto.
+
+
+4. INTEGRACOES EM ARQUIVOS EXISTENTES
+--------------------------------------------------------------------------------
+Alteracoes cirurgicas nos subsistemas ja presentes no migOS:
+
+  - kernel/net/http.c:
+      http_resolve_url() passou a preservar URLs com esquema "migfs://" sem
+      tenta-las resolver como caminho HTTP relativo.
+  - kernel/gui/apps/app_browser.c:
+      * Adicionado favorito padrao "migSearch" -> "about:search";
+      * Omnibox: termos digitados sem "://" e sem "." agora pesquisam direto
+        no migSearch (about:search?q=...) com URL-encoding correto;
+      * Tratamento da rota "about:search*" (renderizacao dinamica em buffer
+        de 24 KB no KHeap);
+      * Tratamento da rota "migfs:///*" para abrir arquivos locais do MIGFS
+        diretamente em uma aba do navegador ao clicar nos resultados;
+      * Auto-indexacao passiva: toda pagina HTTP/HTTPS 200 OK carregada e
+        enviada a migsearch_auto_index_web(), que respeita a flag auto_index
+        e pausa automaticamente quando migShield Stealth estiver ativo.
+  - kernel/gui/apps/browser_html.c:
+      about:home ganhou o formulario principal do migSearch (BM25) no topo,
+      mantendo DuckDuckGo Lite e FrogFind logo abaixo, alem do link rapido
+      para about:search.
+  - shell/shell_internal.h, shell/cmd_hw.c e shell/shell.c:
+      Registrados os comandos no terminal e no menu 'help':
+        * search <consulta> (alias: migsearch)
+        * crawl <url> [profundidade] [max_paginas] [-ext]
+        * index [status | local | list | save | clear | auto on|off]
+  - kernel/kernel.c:
+      Chamada migsearch_init() no boot logo apos migfs_init()/vfs_init()/
+      sysconfig_load(), carregando /migsearch.idx se existir ou indexando os
+      arquivos locais do MIGFS automaticamente no primeiro boot.
+  - build.ps1:
+      * Adicionado -I$PSScriptRoot\include\search nas flags do GCC;
+      * Incluidos search_index.c, search_crawl.c e search_html.c na compilacao
+        e na linkagem (total agora: 56 modulos C + 5 arquivos Assembly);
+      * Preservacao automatica de migsearch.idx entre rebuilds da imagem
+        migOS.img (junto com os saves *.sav).
+
+
+5. AJUSTES E BUGS CORRIGIDOS DURANTE A VALIDACAO
+--------------------------------------------------------------------------------
+Durante a compilacao e os testes E2E no QEMU, identificamos e corrigimos 3
+pontos finos antes da validacao final:
+
+  1) Warning de indentacao em search_html.c: dois 'if' na mesma linha
+     geraram -Wmisleading-indentation; separados em linhas proprias para
+     manter o build com 0 erros e 0 warnings.
+  2) Formatacao de casas decimais no snprintf freestanding: o snprintf da
+     libc propria do migOS nao aplica zero-padding em "%02u" (ex.: "9.0" em
+     vez de "9.00"). Criamos auxiliares fmt_q10() / cli_fmt_q10() imprimindo
+     digito a digito ("%u.%u%u") com precisao garantida.
+  3) Dangling nodes no PageRank: na primeira execucao sem arestas de saida,
+     o PageRank caia para 0.15. Adicionamos a redistribuicao classica da massa
+     de nos sem outlinks (dangling_sum * 0.85 / N), resultando em PR 0.90 nos
+     nos isolados e PR 1.66 em paginas que recebem links reais no crawl.
+
+
+6. EVIDENCIAS DE TESTES REAIS NO QEMU (E2E)
+--------------------------------------------------------------------------------
+Todos os cenarios abaixo foram executados em QEMU real com rede e1000 ativa:
+
+  - Compilacao (build.ps1 -NoRun):
+      56/56 modulos C + 5 ASM | 0 erros, 0 warnings
+      Kernel: 424.852 / 491.520 bytes (~66 KB livres)
+
+  - Instant Answers:
+      search =(1024*480)/512  -> [CALCULADORA] = 960 (0x3c0)
+      search 0xFF             -> [CONVERSOR] Dec: 255 | Hex: 0xff | Bin: 0b11111111
+      search cmd crawl        -> [COMANDO migOS] sintaxe e descricao completa
+
+  - Crawler HTTP + Grafo de Links + PageRank:
+      crawl http://info.cern.ch 1 5
+        [1/5] HTTP 200 (37 tokens)  http://info.cern.ch/
+        [2/5] HTTP 200 (134 tokens) http://info.cern.ch/hypertext/WWW/TheProject.html
+      Resultado: 2 paginas indexadas, 27 links descobertos em 3200 ms.
+      PageRank calculado: TheProject.html subiu para PR 1.66 (vs 0.90 demais).
+
+  - Crawler HTTPS sobre TLS 1.2 Bare-Metal:
+      crawl https://example.com 0 1
+        [1/1] HTTP 200 (21 tokens) https://example.com/ [HTTPS OK]
+      Resultado: 1920 ms, salvo em /migsearch.idx.
+
+  - Busca BM25 + PageRank (CLI e GUI):
+      search hypertext        -> 1 resultado em 0 ms | Score 2.35 (BM25 2.18, PR 1.66)
+      search example domain   -> 1 resultado em 0 ms | Score 9.79 (BM25 7.08, PR 0.90)
+      browser about:search?q=hypertext -> renderizacao limpa na GUI System 7
+      com titulo clicavel, badge [CRAWL], score, snippet e fallback Web.
+
+  - Persistencia apos Cold Reboot (Segundo boot completo do QEMU):
+      index status -> 8 / 256 docs (Local: 5 | Web: 0 | Crawl: 3)
+                      273 termos | 320 postings | 451 tokens | RAM: 845 KB
+                      /migsearch.idx (17896 bytes) [OK]
+      index list   -> Todos os 5 arquivos MIGFS + 3 URLs rastreadas preservados
+                      com seus respectivos tokens e PageRank (1.66 / 0.90).
+
+  - Capturas salvas em docs/Prints/ (ignoradas no git, prontas para o artigo):
+      * docs/Prints/34_migsearch_home.png
+      * docs/Prints/35_migsearch_results.png
+      * docs/Prints/36_migsearch_crawler_cli.png
+      * docs/Prints/37_migsearch_persist.png
+
+
+7. GUIA RAPIDO DE USO NO migOS
+--------------------------------------------------------------------------------
+  No Terminal (Shell):
+    index status                    -> Mostra metricas do indice e /migsearch.idx
+    index list                      -> Lista documentos indexados e PageRank
+    index local                     -> Reindexa arquivos de texto do MIGFS
+    crawl http://info.cern.ch 1 6   -> Rasteja site HTTP (prof 1, max 6 pags)
+    crawl https://example.com 0 1   -> Rasteja site HTTPS (TLS 1.2)
+    search hypertext                -> Busca BM25 + PageRank com snippets
+    search type:local migos         -> Busca apenas nos arquivos locais MIGFS
+    search =(1024*480)/512          -> Instant Answer calculadora
+    search 0xFF                     -> Instant Answer conversor Dec/Hex/Bin
+    browser about:search            -> Abre o migSearch na interface grafica
+
+  No migBrowser (GUI):
+    - Clique no favorito "migSearch" ou digite qualquer termo na barra de URL;
+    - Use "Mini-Crawler" para indexar novos sites pela interface grafica;
+    - Clique em resultados [LOCAL] para abrir arquivos migfs:/// na aba;
+    - Clique em "Buscar no DuckDuckGo Lite / FrogFind" no rodape para expandir
+      uma pesquisa para fora do indice local.
+
+
+8. POSSIVEL EVOLUCAO FUTURA (OPCIONAL)
+--------------------------------------------------------------------------------
+  - Nivel 2 (migSearch Server externo em Go ou Rust): caso deseje busca Web em
+    escala de milhoes de paginas, basta rodar um binario unico no host
+    (http://10.0.2.2:8080/search?q=...) devolvendo HTML minimo compativel com
+    o migBrowser, conectavel por um link no rodape do about:search.
+  - Teto do kernel: atualmente restam ~66 KB livres no limite de 480 KB. Caso
+    novos subsistemas grandes sejam adicionados no futuro (ex.: TLS 1.3 ou
+    decoder JPEG), bastara expandir TOTAL_CHUNKS em boot/stage2.asm e deslocar
+    MIGFS_SUPER_LBA em include/fs/migfs.h e build.ps1.
+================================================================================

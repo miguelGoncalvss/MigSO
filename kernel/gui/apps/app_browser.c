@@ -4,6 +4,7 @@
 #include <net/http.h>
 #include <net/net.h>
 #include <net/net_sec.h>
+#include <search/migsearch.h>
 #include <fs/migfs.h>
 #include <drivers/keyboard.h>
 #include <drivers/sound.h>
@@ -74,6 +75,7 @@ static void bookmarks_add_default(void) {
     g_bookmark_count = 0;
     static const char* defs[][2] = {
         { "Home",       "about:home" },
+        { "migSearch",  "about:search" },
         { "Example",    "https://example.com" },
         { "CERN 1991",  "http://info.cern.ch" },
         { "DuckDuckGo", "https://lite.duckduckgo.com/lite/" },
@@ -81,7 +83,7 @@ static void bookmarks_add_default(void) {
         { "PNG HTTPS",  "https://httpbin.org/image/png" },
         { "Sobre",      "about:migos" }
     };
-    for (int i = 0; i < 7 && g_bookmark_count < BROWSER_MAX_BOOKMARKS; i++) {
+    for (int i = 0; i < 8 && g_bookmark_count < BROWSER_MAX_BOOKMARKS; i++) {
         strncpy(g_bookmarks[g_bookmark_count].label, defs[i][0], 23);
         strncpy(g_bookmarks[g_bookmark_count].url,   defs[i][1], 255);
         g_bookmark_count++;
@@ -198,6 +200,25 @@ static void browser_load_inline_images(browser_tab_t* t) {
     }
 }
 
+static void browser_url_encode_q(const char* src, char* dst, size_t dst_sz) {
+    static const char hx[] = "0123456789ABCDEF";
+    size_t pos = 0;
+    while (src && *src && pos + 4 < dst_sz) {
+        unsigned char c = (unsigned char)*src++;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            dst[pos++] = (char)c;
+        } else if (c == ' ') {
+            dst[pos++] = '+';
+        } else {
+            dst[pos++] = '%';
+            dst[pos++] = hx[(c >> 4) & 0xF];
+            dst[pos++] = hx[c & 0xF];
+        }
+    }
+    dst[pos] = '\0';
+}
+
 static void tab_execute_nav(int tab_idx, const char* url_in, const char* post_body, int push_hist, int vp_w) {
     browser_tab_t* t = &g_tabs[tab_idx];
     tab_free_content(t);
@@ -210,16 +231,68 @@ static void tab_execute_nav(int tab_idx, const char* url_in, const char* post_bo
     strncpy(url, url_in, sizeof(url) - 1);
     url[sizeof(url) - 1] = '\0';
 
-    // Se o usuario digitou termo de busca sem ponto nem esquema, busca no DuckDuckGo Lite (HTTPS)
+    // Se o usuario digitou termo de busca sem ponto nem esquema, busca no migSearch bare-metal
     if (!ci_has(url, "://") && strncmp(url, "about:", 6) != 0 && !strchr(url, '.')) {
-        char q[128];
-        strncpy(q, url, sizeof(q) - 1);
-        q[sizeof(q) - 1] = '\0';
-        for (size_t i = 0; q[i]; i++) if (q[i] == ' ') q[i] = '+';
-        snprintf(url, sizeof(url), "https://lite.duckduckgo.com/lite/?q=%s", q);
+        char q[192];
+        browser_url_encode_q(url, q, sizeof(q));
+        snprintf(url, sizeof(url), "about:search?q=%s", q);
     }
 
-    if (strncmp(url, "about:", 6) == 0) {
+    if (strncmp(url, "about:search", 12) == 0) {
+        char* page_buf = (char*)kmalloc(24576);
+        if (page_buf && migsearch_render_html(url, page_buf, 24576) > 0) {
+            size_t plen = strlen(page_buf);
+            t->raw_body = page_buf;
+            t->raw_len = plen;
+            strncpy(t->url, url, sizeof(t->url) - 1);
+            t->is_https = 0;
+            t->status_code = 200;
+            t->elapsed_ms = 0;
+            strcpy(t->content_type, "text/html");
+            t->tls_cipher[0] = '\0'; t->cert_cn[0] = '\0'; t->cert_issuer[0] = '\0';
+            html_parse(&t->doc, page_buf, plen, url, 0);
+            html_layout(&t->doc, vp_w);
+            strncpy(t->title, t->doc.title[0] ? t->doc.title : "migSearch", sizeof(t->title) - 1);
+            strcpy(t->status_msg, "migSearch Bare-Metal (Indice Invertido + BM25 Q10 + PageRank)");
+            sound_play_sfx(SFX_CLICK);
+        } else {
+            if (page_buf) kfree(page_buf);
+            strcpy(t->title, "migSearch");
+            strcpy(t->status_msg, "[ERRO] Falha ao renderizar about:search");
+        }
+    } else if (strncmp(url, "migfs://", 8) == 0) {
+        const char* fpath = url + 8;
+        while (*fpath == '/') fpath++;
+        migfs_file_t* mf = migfs_open(fpath);
+        strncpy(t->url, url, sizeof(t->url) - 1);
+        t->is_https = 0;
+        t->elapsed_ms = 0;
+        t->tls_cipher[0] = '\0'; t->cert_cn[0] = '\0'; t->cert_issuer[0] = '\0';
+        if (mf && mf->data) {
+            t->status_code = 200;
+            t->raw_body = (char*)kmalloc(mf->size + 1);
+            if (t->raw_body) {
+                memcpy(t->raw_body, mf->data, mf->size);
+                t->raw_body[mf->size] = '\0';
+                t->raw_len = mf->size;
+            }
+            int is_html = (ci_has(fpath, ".htm") || ci_has(fpath, ".html"));
+            strcpy(t->content_type, is_html ? "text/html" : "text/plain");
+            html_parse(&t->doc, mf->data, mf->size, url, is_html ? 0 : 1);
+            html_layout(&t->doc, vp_w);
+            strncpy(t->title, fpath, sizeof(t->title) - 1);
+            snprintf(t->status_msg, sizeof(t->status_msg), "MIGFS local: /%s (%u B)", fpath, (unsigned int)mf->size);
+        } else {
+            t->status_code = 404;
+            const char* nf = "<html><head><title>Arquivo nao encontrado</title></head><body>"
+                             "<h1>Arquivo MIGFS nao encontrado</h1>"
+                             "<p><a href=\"about:search\">Voltar ao migSearch</a></p></body></html>";
+            html_parse(&t->doc, nf, strlen(nf), url, 0);
+            html_layout(&t->doc, vp_w);
+            strcpy(t->title, "MIGFS 404");
+            strcpy(t->status_msg, "[ERRO] Arquivo nao encontrado no MIGFS");
+        }
+    } else if (strncmp(url, "about:", 6) == 0) {
         const char* page = html_get_builtin_page(url);
         size_t plen = strlen(page);
         t->raw_body = (char*)kmalloc(plen + 1);
@@ -289,6 +362,9 @@ static void tab_execute_nav(int tab_idx, const char* url_in, const char* post_bo
                 }
                 int is_plain = ci_has(t->content_type, "text/plain") || ci_has(t->content_type, "application/json");
                 html_parse(&t->doc, (const char*)resp.body, resp.body_len, t->url, is_plain);
+                if (resp.status_code == 200) {
+                    migsearch_auto_index_web(t->url, t->doc.title, (const char*)resp.body, resp.body_len, is_plain);
+                }
                 if (t->doc.image_count > 0) {
                     browser_load_inline_images(t);
                 }

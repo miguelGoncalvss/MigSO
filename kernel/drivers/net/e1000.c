@@ -3,6 +3,8 @@
 #include <drivers/serial.h>
 #include <kernel/pmm.h>
 #include <kernel/vmm.h>
+#include <arch/i386/idt.h>
+#include <arch/i386/pic.h>
 #include <libc/string.h>
 
 // Registradores MMIO Intel PRO/1000 (baseado em drivers/net/ethernet/intel/e1000 do Linux)
@@ -58,7 +60,11 @@
 
 #define E1000_RX_STAT_DD    (1U << 0)
 
-#define E1000_NUM_RX_DESC   32
+#define E1000_INT_RXDMT0    (1U << 4)   // Poucos descritores livres
+#define E1000_INT_RXO       (1U << 6)   // Pacote perdido por falta de descritor
+#define E1000_INT_RXT0      (1U << 7)   // Pacote recebido
+#define E1000_MAX_FOREIGN_IRQS 1000     // Interrupcoes seguidas que nao sao da placa
+
 #define E1000_NUM_TX_DESC   8
 #define E1000_BUF_SIZE      2048
 
@@ -90,6 +96,10 @@ static uint8_t* g_rx_bufs[E1000_NUM_RX_DESC];
 static uint8_t* g_tx_bufs[E1000_NUM_TX_DESC];
 static uint16_t g_rx_cur = 0;
 static uint16_t g_tx_cur = 0;
+
+static uint32_t g_foreign_irqs = 0;
+
+extern void e1000_isr_wrapper(void);
 
 static inline uint32_t e1000_read(uint32_t reg) {
     return *(const volatile uint32_t*)(g_mmio + reg);
@@ -206,6 +216,33 @@ static void e1000_read_mac_address(void) {
     e1000_write(E1000_REG_RAH0, rah);
 }
 
+// So acorda a CPU do hlt: quem espera na rede chama net_poll logo depois. Os pacotes
+// nao sao tratados aqui porque net_poll nao e reentrante.
+void e1000_handler_c(void) {
+    if (e1000_read(E1000_REG_ICR) != 0) { // Ler o ICR limpa a causa e baixa a linha de IRQ
+        g_foreign_irqs = 0;
+    } else if (++g_foreign_irqs >= E1000_MAX_FOREIGN_IRQS) {
+        // Outro dispositivo prende a linha compartilhada: volta a consulta por tick
+        pic_mask_irq(g_nic.irq_line);
+        klog("NET", "IRQ da e1000 desativada (linha ocupada por outro dispositivo)");
+    }
+    pic_send_eoi(g_nic.irq_line);
+}
+
+static void e1000_enable_rx_irq(void) {
+    uint8_t irq = g_nic.irq_line;
+    // Timer, teclado, cascata, RTC, mouse, FPU ou linha invalida: segue so com a consulta por tick
+    if (irq < 3 || irq == 8 || irq == 12 || irq == 13 || irq > 15) {
+        klog("NET", "e1000 sem IRQ utilizavel: recepcao por consulta a cada tick");
+        return;
+    }
+    g_foreign_irqs = 0;
+    idt_set_gate(32 + irq, (unsigned int)e1000_isr_wrapper);
+    if (irq >= 8) pic_unmask_irq(2); // Cascata do segundo PIC
+    pic_unmask_irq(irq);
+    e1000_write(E1000_REG_IMS, E1000_INT_RXT0 | E1000_INT_RXO | E1000_INT_RXDMT0);
+}
+
 int e1000_init(void) {
     memset(&g_nic, 0, sizeof(g_nic));
     g_mmio = NULL;
@@ -291,7 +328,7 @@ int e1000_init(void) {
     // 4. Le endereco MAC real e programa RAL0/RAH0
     e1000_read_mac_address();
 
-    // 5. Aloca anel DMA RX (32 descritores + 32 buffers de 2 KB = 64 KB + 4 KB descritores)
+    // 5. Aloca anel DMA RX (256 descritores em 4 KB + 256 buffers de 2 KB = 512 KB)
     g_rx_descs = (e1000_rx_desc_t*)pmm_alloc_block();
     uint8_t* rx_pool = (uint8_t*)pmm_alloc_blocks((E1000_NUM_RX_DESC * E1000_BUF_SIZE) / PMM_BLOCK_SIZE);
     g_tx_descs = (e1000_tx_desc_t*)pmm_alloc_block();
@@ -340,6 +377,9 @@ int e1000_init(void) {
                 E1000_TCTL_EN | E1000_TCTL_PSP |
                 (0x10U << E1000_TCTL_CT_SHIFT) | (0x40U << E1000_TCTL_COLD_SHIFT));
     e1000_write(E1000_REG_TIPG, 0x0060200AU);
+
+    // 8. Interrupcao de recepcao
+    e1000_enable_rx_irq();
 
     g_nic.driver_ready = 1;
     g_nic.driver_name  = "e1000 (Intel PRO/1000 DMA)";

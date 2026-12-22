@@ -1,0 +1,11 @@
+versao,maquinas,minutos,operacao,execucoes,falhas
+depois,4,30.0,acesso inválido no anel 3,335,0
+depois,4,30.0,atualização de data,325,0
+depois,4,30.0,criação de thread,323,0
+depois,4,30.0,cópia de 1 MB,320,0
+depois,4,30.0,download de 64 KB,314,0
+depois,4,30.0,gravação de arquivo,321,0
+depois,4,30.0,instrução privilegiada no anel 3,328,0
+depois,4,30.0,ping,330,0
+depois,4,30.0,processo no anel 3,308,0
+depois,4,30.0,trocas de tarefa,317,0

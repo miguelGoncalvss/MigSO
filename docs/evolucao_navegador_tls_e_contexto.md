@@ -1,7 +1,7 @@
 # migOS — Registro de Evolução, Arquitetura de Rede/HTTPS, Navegador (`migBrowser`) e Contexto para Próximas Sessões
 
 > **Objetivo deste documento**: servir como memória técnica permanente dentro de `docs/` para que qualquer sessão futura retome o desenvolvimento com contexto total, sem re-descobrir decisões de engenharia, métricas ou planos pendentes.
-> **Data de registro**: 17/12/2026 | **Estado do build**: 53 módulos C + 5 arquivos Assembly | **0 erros, 0 warnings** | **Kernel**: `378.484 / 491.520 bytes` (~113 KB livres no teto atual de 480 KB).
+> **Data de registro**: 18/12/2026 | **Estado do build**: 56 módulos C + 5 arquivos Assembly | **0 erros, 0 warnings** | **Kernel**: `424.852 / 491.520 bytes` (~66 KB livres no teto atual de 480 KB).
 
 ---
 
@@ -51,37 +51,46 @@
   - Favoritos persistentes salvos em `/bookmarks.cfg` no **MIGFS**; `Save` grava `/web_page.html`; rolagem por mouse wheel (`mouse_consume_scroll`), scrollbar lateral e teclado (`Up/Down/PgUp/PgDn/Home`).
   - Acessível por 4 caminhos: ícone **`migWeb`** no desktop, menu `Special -> migBrowser (Web HTTPS)`, dropdown `NET: ON -> Abrir migBrowser (Web)` e comando CLI `browser [url]` / `web [url]` + `curl <url>` / `wget <url> [arq]` em `shell/cmd_hw.c`.
 
+### 1.3 Motor de Busca Bare-Metal (`migSearch v1.0`)
+- **Índice Invertido, BM25 Ponto Fixo & Persistência (`include/search/migsearch.h`, `kernel/search/search_index.c`)**:
+  - Alocado dinamicamente no `KHeap` (~845 KB para até `256` documentos, `4.096` termos únicos em tabela hash FNV-1a de `8.192` buckets e `32.768` postings).
+  - Tokenizador UTF-8 -> ASCII (normalização de acentos PT-BR), filtro de ~100 *stopwords* PT-BR/EN e *stemming* leve de plurais.
+  - **BM25 em ponto fixo inteiro (Q10 / escala `1024`)** com aproximação inteira `fixed_ln_q10()` (zero dependência de `libm`/FPU), boost de título/URL (`3x`), bônus de cobertura/proximidade e **PageRank inteiro** (5 iterações com `d = 0.85` e redistribuição de *dangling nodes*).
+  - **Operadores & Instant Answers**: `type:local`, `type:web`, `site:<domínio>`, `-exclusão`, calculadora aritmética (`=(1024*480)/512`), conversor Dec/Hex/Bin (`0xFF`, `hex`, `bin`) e cartões rápidos `cmd <comando>`.
+  - **Persistência binária em arquivo único (`/migsearch.idx`)**: respeita o limite `MIGFS_MAX_FILES = 64` ocupando apenas 1 slot, com header `"MSCH"` + checksum FNV-1a e preservação automática no `build.ps1` entre rebuilds.
+- **Mini-Crawler HTTP/HTTPS & Indexador Local (`kernel/search/search_crawl.c`)**:
+  - **Indexador MIGFS (`migsearch_index_migfs`)**: indexa automaticamente arquivos de texto/config/HTML do sistema sob URLs virtuais `migfs:///<arquivo>`.
+  - **Auto-indexação passiva no `migBrowser`**: indexa páginas HTTP/HTTPS `200 OK` visitadas (pausa automaticamente quando `migShield` Stealth está ligado).
+  - **Mini-Crawler BFS (`crawl <url> [prof] [max] [-ext]`)**: URL Frontier BFS, deduplicação por hash, parser leve de `robots.txt` (`User-agent: *` + `Disallow:`), cancelamento seguro via `ESC`/`Ctrl+C`, extração de `<a href>` para o grafo de links e recálculo de PageRank + salvamento automático em `/migsearch.idx`.
+- **Interface Integrada no `migBrowser` & Shell (`kernel/search/search_html.c`, `app_browser.c`, `shell/cmd_hw.c`)**:
+  - Rotas dinâmicas `about:search`, `about:search?q=...`, `about:search?mode=crawl`, `about:search?stats=1` e visualização local `migfs:///...` direto nas abas do `migBrowser`.
+  - Omnibox do `migBrowser` busca primeiro no `migSearch` (com fallback de 1 clique para DuckDuckGo Lite HTTPS e FrogFind HTTP); comandos CLI `search`, `crawl` e `index [status|local|list|save|clear|auto]`.
+
 ---
 
 ## 2. Evidências Reais Validadas no QEMU (Testes E2E)
 
 | Teste Executado | Resultado Medido |
 | :--- | :--- |
-| Compilação completa (`build.ps1 -NoRun`) | 53/53 módulos C + 5 ASM, 0 erros, 0 warnings (`378.484 / 491.520 B`) |
+| Compilação completa (`build.ps1 -NoRun`) | 56/56 módulos C + 5 ASM, 0 erros, 0 warnings (`424.852 / 491.520 B`) |
 | `curl http://info.cern.ch` | HTTP `200 OK` (primeiro site da Web, CERN 1991) |
 | `curl https://example.com` | HTTP `200 OK`, `577 B`, `290 ms`, `TLS 1.2 ECDHE-ECDSA-AES128-GCM`, `CN: example.com`, `Emissor: Cloudflare TLS Issuing ECC CA 3` |
 | `shark http` | Capturou `TLSv1.2 ChangeCipherSpec`, `Handshake (Finished)`, `Application Data (Cifrado)` e `Alert` |
 | `browser` (`about:home`) | Renderização limpa com abas, barra de favoritos, formulários e links (`docs/Prints/31_browser_home.png`) |
 | `browser https://example.com` | Carregou em `180 ms`, cadeado verde `HTTPS`, cifra `ECDHE-ECDSA-AES128-GCM` (`docs/Prints/32_browser_https_example.png`) |
 | `browser https://httpbin.org/image/png` | PNG `100x100` (`8090 B`) baixado via **TLS 1.2** e decodificado pixel-a-pixel em `670 ms` (`docs/Prints/33_browser_https_png.png`) |
+| `search =(1024*480)/512` / `0xFF` / `cmd crawl` | Instant Answers imediatos (`960 / 0x3c0`, `Dec: 255 | Hex: 0xff | Bin: 0b11111111`, referência do comando) |
+| `crawl http://info.cern.ch 1 5` | BFS HTTP real: 2 páginas indexadas, `27` links descobertos em `3200 ms`, **PageRank `1.66`** em `TheProject.html` (`docs/Prints/36_migsearch_crawler_cli.png`) |
+| `crawl https://example.com 0 1` | Crawl sobre **TLS 1.2**: `HTTP 200`, `21 tokens` em `1920 ms`, salvo em `/migsearch.idx` |
+| `search hypertext` / `browser about:search?q=hypertext` | Retornou `The World Wide Web project` em **`0 ms`** (`Score 2.35`, `BM25 2.18`, `PR 1.66`) com snippet e fallback (`docs/Prints/34_migsearch_home.png`, `docs/Prints/35_migsearch_results.png`) |
+| Cold Reboot + `index status` / `index list` | `/migsearch.idx` (`17.896 B`) recarregado intacto: `8 docs` (`5 Local + 3 Crawl`), `273 termos`, `320 postings` (`docs/Prints/37_migsearch_persist.png`) |
 
 ---
 
-## 3. Memória de Estudo e Plano Futuro (Não Implementado Ainda): Motor de Busca Próprio (`migSearch`)
+## 3. Evolução Futura (Nível 2 Opcional) & Pontos de Atenção Técnicos
 
-Na última discussão ficou decidido **estudar a arquitetura primeiro** e **não implementar ainda**. Principais pontos levantados para retomar em uma próxima sessão:
-
-1. **Os 6 Componentes de um Search Engine Real**:
-   - *Web Crawler / Spider* (`URL Frontier`, respeito a `robots.txt`, deduplicação por hash);
-   - *Parser e Normalizador de Texto* (remoção de HTML/JS, minúsculas, *stopwords*, *stemming*);
-   - *Índice Invertido* (`termo -> [(doc_id, freq, posicoes, em_titulo)]`) para busca em milissegundos;
-   - *Ranqueamento* (**BM25 / TF-IDF** + **PageRank** sobre o grafo de links);
-   - *Processador de Consultas* + geração de *Snippets* + *Instant Answers*;
-   - *Frontend HTML limpo* sem JavaScript/trackers, ideal para o `migBrowser`.
-2. **Opções Arquiteturais para a Próxima Fase**:
-   - **Nível 1 (100% Bare-Metal no migOS)**: índice invertido + BM25 em C puro gravado no MIGFS (`/migsearch.idx`), indexando páginas visitadas/cadastradas + arquivos locais (`about:search` / comando `search`). Funciona até offline, dentro dos limites de 32 MB de disco e 255 MB de RAM.
-   - **Nível 2 (Estilo DuckDuckGo / SearXNG — `migSearch Server`)**: servidor próprio (no host `10.0.2.2:8080` ou VPS) combinando crawler próprio + índice BM25/PageRank + agregação limpa de fontes abertas (Wikipedia, etc.) + *Instant Answers* + saída HTML otimizada para o `migBrowser`.
-   - **Combo Recomendado**: Nível 1 (busca local/offline + histórico indexado no kernel) + Nível 2 (busca global na Web sem depender de DuckDuckGo/FrogFind).
-3. **Pontos de Atenção Técnicos para Futuras Expansões**:
-   - Se adicionarmos recursos grandes no futuro (ex.: TLS 1.3 completo, JPEG decoder ou motor de busca local grande), observar o limite atual de `480 KB` do kernel (`TOTAL_CHUNKS = 15` em `boot/stage2.asm` e `MIGFS_SUPER_LBA = 1025` em `include/fs/migfs.h`). Hoje ainda restam **~113 KB livres**.
-   - As imagens `.png` em `docs/Prints/` permanecem ignoradas no `.gitignore` para não sobrecarregar o GitHub, mas todas estão embutidas no PDF compilado (`docs/artigo_tutorial_ieee.pdf`).
+1. **Nível 2 Opcional (`migSearch Server` em Go ou Rust)**:
+   - Caso queira expandir futuramente para busca global em milhões de páginas Web, basta subir um binário único em **Go ou Rust** (crawler concorrente + índice Web) expondo `GET http://10.0.2.2:8080/search?q=...` com HTML semântico mínimo — 100% compatível com o `migBrowser` sem reescrever o motor local.
+2. **Pontos de Atenção Técnicos para Futuras Expansões**:
+   - Restam **~66 KB livres** no limite atual de `480 KB` do kernel (`TOTAL_CHUNKS = 15` em `boot/stage2.asm` e `MIGFS_SUPER_LBA = 1025` em `include/fs/migfs.h`). Se adicionarmos recursos grandes no futuro (ex.: TLS 1.3 completo ou JPEG decoder), valerá expandir o teto do bootloader/MIGFS.
+   - As imagens `.png` em `docs/Prints/` permanecem ignoradas no `.gitignore` para não sobrecarregar o GitHub, mas todas ficam prontas para embutir no artigo IEEE (`docs/artigo_tutorial_ieee.pdf`).

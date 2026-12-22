@@ -36,7 +36,7 @@ typedef struct {
     uint16_t urgent;
 } __attribute__((packed)) tcp_hdr_t;
 
-#define TCP_OOO_SLOTS 4
+#define TCP_OOO_SLOTS 48     // Uma janela de 64 KB em segmentos de 1380 bytes
 #define TCP_OOO_MAX   1500
 
 typedef struct {
@@ -57,6 +57,7 @@ typedef struct {
     uint32_t     snd_una;
     uint32_t     rcv_nxt;
     uint16_t     remote_wnd;
+    uint16_t     local_wnd;      // Ultima janela anunciada ao servidor
     uint16_t     mss;
     int          peer_closed;
     int          rst_received;
@@ -155,7 +156,8 @@ static int tcp_send_segment(tcp_conn_t* c, uint8_t flags, uint32_t seq, uint32_t
     h->ack      = bswap32(ack);
     h->data_off = (uint8_t)((hdr_len / 4) << 4);
     h->flags    = flags;
-    h->window   = bswap16(tcp_rx_window(c));
+    c->local_wnd = tcp_rx_window(c);
+    h->window   = bswap16(c->local_wnd);
     h->checksum = 0;
     h->urgent   = 0;
 
@@ -316,15 +318,22 @@ void tcp_handle_rx(uint32_t src_ip, uint32_t dst_ip, const uint8_t* data, uint16
             need_ack = 1;
         } else if (c->ooo && plen <= TCP_OOO_MAX) {
             // Segmento adiantado (fora de ordem): guarda para montar assim que chegar o anterior
+            tcp_ooo_t* slot = NULL;
             for (int i = 0; i < TCP_OOO_SLOTS; i++) {
-                if (!c->ooo[i].used) {
-                    c->ooo[i].used = 1;
-                    c->ooo[i].seq  = seq;
-                    c->ooo[i].len  = plen;
-                    c->ooo[i].fin  = (flags & TCP_FLAG_FIN) ? 1 : 0;
-                    if (plen > 0) memcpy(c->ooo[i].data, payload, plen);
+                tcp_ooo_t* s = &c->ooo[i];
+                if (!s->used) {
+                    if (!slot) slot = s;
+                } else if (s->seq == seq) {
+                    slot = s; // Repetido: reaproveita a mesma vaga
                     break;
                 }
+            }
+            if (slot && !(slot->used && slot->len >= plen)) {
+                slot->used = 1;
+                slot->seq  = seq;
+                slot->len  = plen;
+                slot->fin  = (flags & TCP_FLAG_FIN) ? 1 : 0;
+                if (plen > 0) memcpy(slot->data, payload, plen);
             }
             need_ack = 1; // Dup-ACK acelera fast-retransmit do servidor
         } else {
@@ -500,6 +509,12 @@ int tcp_recv(int sock, void* out, size_t max_len, uint32_t timeout_ms) {
         c->rx_tail = (c->rx_tail + 1) % TCP_RX_BUFSZ;
     }
     c->rx_count -= n;
+
+    // Avisa que o buffer esvaziou: sem isso, um servidor que viu a janela perto de zero fica parado
+    if (tcp_is_open(sock) && !c->peer_closed &&
+        (uint32_t)tcp_rx_window(c) >= (uint32_t)c->local_wnd + TCP_RX_BUFSZ / 2) {
+        tcp_send_segment(c, TCP_FLAG_ACK, c->snd_nxt, c->rcv_nxt, NULL, 0, 0);
+    }
     return (int)n;
 }
 

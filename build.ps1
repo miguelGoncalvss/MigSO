@@ -93,12 +93,12 @@ if ((Test-Path $PrevImgPath) -and (-not $Clean)) {
                         $FSize = [System.BitConverter]::ToUInt32($PrevData, $EntryOff + 32)
                         $FStartSec = [System.BitConverter]::ToUInt32($PrevData, $EntryOff + 40)
 
-                        if ($FName.EndsWith(".sav") -and $FSize -gt 0 -and $FStartSec -gt 0) {
+                        if (($FName.EndsWith(".sav") -or $FName -eq "migsearch.idx") -and $FSize -gt 0 -and $FStartSec -gt 0) {
                             $SavDataOffset = $FStartSec * 512
                             if ($SavDataOffset + $FSize -le $PrevData.Length) {
                                 $SavBytes = [byte[]]::new($FSize)
                                 [System.Array]::Copy($PrevData, $SavDataOffset, $SavBytes, 0, $FSize)
-                                Write-Host "      [Save Game] Preservando save persistente '$FName' ($FSize bytes)!" -ForegroundColor Green
+                                Write-Host "      [Persist] Preservando arquivo persistente '$FName' ($FSize bytes)!" -ForegroundColor Green
                                 $PreservedSaves += @{ Name = $FName; Bytes = $SavBytes; Flags = 0 }
                             }
                         }
@@ -202,6 +202,7 @@ $GccFlags = @(
     "-I$PSScriptRoot\include\arch\i386",
     "-I$PSScriptRoot\include\drivers",
     "-I$PSScriptRoot\include\net",
+    "-I$PSScriptRoot\include\search",
     "-I$PSScriptRoot\include\fs",
     "-I$PSScriptRoot\include\libc",
     "-I$PSScriptRoot\include\shell",
@@ -216,6 +217,7 @@ $GccFlags = @(
 $Core_Sources = @(
     @{ Src = "kernel\kernel.c";                    Obj = "$BuildDir\kernel.o" },
     @{ Src = "kernel\sysconfig.c";                 Obj = "$BuildDir\sysconfig.o" },
+    @{ Src = "kernel\bench.c";                     Obj = "$BuildDir\bench.o" },
     @{ Src = "kernel\arch\i386\cpu.c";             Obj = "$BuildDir\cpu.o" },
     @{ Src = "kernel\arch\i386\gdt.c";             Obj = "$BuildDir\gdt.o" },
     @{ Src = "kernel\arch\i386\idt.c";             Obj = "$BuildDir\idt.o" },
@@ -248,6 +250,9 @@ $Core_Sources = @(
     @{ Src = "kernel\net\tcp.c";                   Obj = "$BuildDir\tcp.o" },
     @{ Src = "kernel\net\tls.c";                   Obj = "$BuildDir\tls.o" },
     @{ Src = "kernel\net\http.c";                  Obj = "$BuildDir\http.o" },
+    @{ Src = "kernel\search\search_index.c";       Obj = "$BuildDir\search_index.o" },
+    @{ Src = "kernel\search\search_crawl.c";       Obj = "$BuildDir\search_crawl.o" },
+    @{ Src = "kernel\search\search_html.c";        Obj = "$BuildDir\search_html.o" },
     @{ Src = "kernel\drivers\rtc\rtc.c";           Obj = "$BuildDir\rtc.o" },
     @{ Src = "kernel\drivers\sound\sound.c";       Obj = "$BuildDir\sound.o" },
     @{ Src = "kernel\drivers\keyboard\keyboard.c"; Obj = "$BuildDir\keyboard.o" },
@@ -291,6 +296,7 @@ $LinkObjects = @(
     "$BuildDir\isr_asm.o",
     "$BuildDir\kernel.o",
     "$BuildDir\sysconfig.o",
+    "$BuildDir\bench.o",
     "$BuildDir\cpu.o",
     "$BuildDir\gdt.o",
     "$BuildDir\idt.o",
@@ -323,6 +329,9 @@ $LinkObjects = @(
     "$BuildDir\tcp.o",
     "$BuildDir\tls.o",
     "$BuildDir\http.o",
+    "$BuildDir\search_index.o",
+    "$BuildDir\search_crawl.o",
+    "$BuildDir\search_html.o",
     "$BuildDir\rtc.o",
     "$BuildDir\sound.o",
     "$BuildDir\keyboard.o",

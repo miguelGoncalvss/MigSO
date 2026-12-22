@@ -5,10 +5,11 @@
 #include <libc/string.h>
 #include <libc/stdlib.h>
 
-// Bitmap estatico em BSS: 128 KB cobre todo o espaco fisico de 32-bit (ate 4 GB)
+// Bitmap estatico em BSS: 16 KB cobrem a memoria gerenciada (PMM_MAX_MEMORY)
 static uint8_t pmm_bitmap[PMM_BITMAP_SIZE];
 static spinlock_t pmm_lock = SPINLOCK_INIT;
 
+static size_t pmm_detected_memory = 0;
 static size_t pmm_total_memory = 0;
 static size_t pmm_total_blocks = 0;
 static size_t pmm_used_blocks  = 0;
@@ -107,6 +108,7 @@ void pmm_init(size_t mem_size) {
         mem_size = PMM_DEFAULT_RAM_SIZE;
     }
 
+    pmm_detected_memory = mem_size;
     size_t blocks = mem_size / PMM_BLOCK_SIZE;
     if (blocks > PMM_MAX_BLOCKS) {
         blocks = PMM_MAX_BLOCKS;
@@ -152,6 +154,7 @@ void pmm_init_from_e820(const mig_boot_info_t* boot_info) {
         return;
     }
 
+    pmm_detected_memory = (size_t)highest_usable;
     pmm_total_blocks = (size_t)(highest_usable / PMM_BLOCK_SIZE);
     if (pmm_total_blocks > PMM_MAX_BLOCKS) pmm_total_blocks = PMM_MAX_BLOCKS;
     pmm_total_memory = pmm_total_blocks * PMM_BLOCK_SIZE;
@@ -190,7 +193,8 @@ void pmm_init_from_e820(const mig_boot_info_t* boot_info) {
 
     // Garante reserva total dos primeiros 4 MB (BIOS + Kernel @ 1MB + Stack 1MB)
     pmm_mark_region_used(0, PMM_RESERVED_LOW_END);
-    klog_hex("PMM", "RAM fisica detectada via E820 (bytes)=", (uint32_t)pmm_total_memory);
+    klog_hex("PMM", "RAM fisica detectada via E820 (bytes)=", (uint32_t)pmm_detected_memory);
+    klog_hex("PMM", "RAM fisica gerenciada (bytes)=", (uint32_t)pmm_total_memory);
 }
 
 static const char* e820_type_str(uint32_t type) {
@@ -351,6 +355,7 @@ void pmm_mark_region_free(uint32_t base_addr, size_t size) {
     spinlock_release(&pmm_lock);
 }
 
+size_t pmm_get_detected_memory(void) { return pmm_detected_memory; }
 size_t pmm_get_total_memory(void) { return pmm_total_memory; }
 size_t pmm_get_used_memory(void)  { return pmm_used_blocks * PMM_BLOCK_SIZE; }
 size_t pmm_get_free_memory(void)  { return (pmm_total_blocks - pmm_used_blocks) * PMM_BLOCK_SIZE; }

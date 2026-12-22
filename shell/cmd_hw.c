@@ -17,6 +17,7 @@
 #include <net/net.h>
 #include <net/net_sec.h>
 #include <net/http.h>
+#include <search/migsearch.h>
 #include <gui/gui.h>
 #include <fs/migfs.h>
 #include <drivers/mouse.h>
@@ -24,6 +25,7 @@
 #include <installer/setup.h>
 #include <kernel/sysconfig.h>
 #include <libc/string.h>
+#include <libc/stdio.h>
 #include <libc/stdlib.h>
 
 void cmd_cpuinfo(const char* args) {
@@ -1051,14 +1053,14 @@ void cmd_curl(const char* args) {
     if (outfile[0]) {
         char full[64];
         shell_resolve_path(outfile, full, sizeof(full));
-        if (migfs_exists(full)) migfs_delete(full);
-        if (migfs_create(full, (const char*)resp.body, resp.body_len, 0) == 0) {
-            migfs_sync_to_disk();
+        int ret = migfs_create(full, (const char*)resp.body, resp.body_len, 0);
+        if (ret == 0) {
             vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
             vga_puts("[SAVED] Gravado em "); vga_puts(full); vga_putc('\n');
         } else {
             vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
-            vga_puts("[ERRO] Falha ao gravar arquivo no MIGFS.\n");
+            vga_puts((ret == MIGFS_ERR_NOSPACE) ? "[ERRO] Disco cheio: arquivo nao gravado.\n"
+                                                : "[ERRO] Falha ao gravar arquivo no MIGFS.\n");
         }
     } else {
         vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
@@ -1082,4 +1084,253 @@ void cmd_curl(const char* args) {
 void cmd_browser(const char* args) {
     while (*args == ' ') args++;
     gui_launch_browser(*args ? args : "about:home");
+}
+
+static void cli_fmt_q10(uint32_t v_q10, char* out, size_t out_sz) {
+    uint32_t ip = v_q10 / 1024U;
+    uint32_t fp = ((v_q10 % 1024U) * 100U) / 1024U;
+    snprintf(out, out_sz, "%u.%u%u", (unsigned int)ip, (unsigned int)(fp / 10U), (unsigned int)(fp % 10U));
+}
+
+static void cli_crawl_progress_cb(int done, int max_pages, const char* url,
+                                  int status, int tokens, const char* note) {
+    char line[256];
+    if (status > 0 && tokens > 0) {
+        vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+        snprintf(line, sizeof(line), "  [%d/%d] HTTP %d (%d tokens) %s [%s]\n",
+                 done, max_pages, status, tokens, url ? url : "", note ? note : "");
+    } else {
+        vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+        snprintf(line, sizeof(line), "  [%d/%d] IGNORADO (%s): %s\n",
+                 done, max_pages, note ? note : "skip", url ? url : "");
+    }
+    vga_puts(line);
+}
+
+void cmd_search(const char* args) {
+    while (*args == ' ') args++;
+    if (*args == '\0') {
+        vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+        vga_puts("Uso: search <consulta>  |  Exemplos:\n");
+        vga_puts("  search migos                  - Busca BM25 no indice local + Web\n");
+        vga_puts("  search type:local sistema     - Filtra apenas arquivos do MIGFS\n");
+        vga_puts("  search site:cern.ch web       - Filtra por dominio/URL\n");
+        vga_puts("  search =(1024*480)/512        - Instant Answer (calculadora)\n");
+        vga_puts("  search 0xFF                   - Conversor Dec/Hex/Bin\n");
+        vga_puts("  search cmd crawl              - Referencia rapida de comandos\n");
+        return;
+    }
+
+    msearch_query_out_t* qout = (msearch_query_out_t*)kmalloc(sizeof(msearch_query_out_t));
+    if (!qout) {
+        vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
+        vga_puts("[migSearch] Erro: sem memoria no KHeap.\n");
+        return;
+    }
+
+    migsearch_query(args, qout);
+
+    char line[256];
+    if (qout->instant.has_answer) {
+        vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
+        snprintf(line, sizeof(line), "[%s] %s\n", qout->instant.kind, qout->instant.title);
+        vga_puts(line);
+        vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+        snprintf(line, sizeof(line), "  => %s\n\n", qout->instant.answer);
+        vga_puts(line);
+    }
+
+    vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
+    snprintf(line, sizeof(line), "[migSearch] %d resultado(s) em %u ms (BM25 Q10 + PageRank)\n",
+             qout->total_matches, (unsigned int)qout->elapsed_ms);
+    vga_puts(line);
+
+    if (qout->result_count == 0) {
+        vga_set_color(VGA_COLOR_LIGHT_GREY, VGA_COLOR_BLACK);
+        vga_puts("  Nenhum documento encontrado. Use 'index local' ou 'crawl <url>' para alimentar o indice.\n");
+    } else {
+        int show = qout->result_count;
+        if (show > 10) show = 10;
+        for (int i = 0; i < show; i++) {
+            const msearch_result_t* r = &qout->results[i];
+            const char* badge = (r->src_type == MSEARCH_SRC_MIGFS) ? "[LOCAL]" :
+                                (r->src_type == MSEARCH_SRC_CRAWL) ? "[CRAWL]" : "[WEB]";
+            vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+            snprintf(line, sizeof(line), " %d. %s %s\n", i + 1, badge, r->title);
+            vga_puts(line);
+
+            char sc_s[16], bm_s[16], pr_s[16];
+            cli_fmt_q10(r->score_q10, sc_s, sizeof(sc_s));
+            cli_fmt_q10(r->bm25_q10, bm_s, sizeof(bm_s));
+            cli_fmt_q10(r->pagerank_q10, pr_s, sizeof(pr_s));
+            vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+            snprintf(line, sizeof(line), "    %s | Score %s (BM25 %s, PR %s)\n",
+                     r->url, sc_s, bm_s, pr_s);
+            vga_puts(line);
+
+            if (r->snippet[0]) {
+                vga_set_color(VGA_COLOR_LIGHT_GREY, VGA_COLOR_BLACK);
+                char snip[128];
+                strncpy(snip, r->snippet, sizeof(snip) - 1);
+                snip[sizeof(snip) - 1] = '\0';
+                vga_puts("    "); vga_puts(snip); vga_putc('\n');
+            }
+        }
+    }
+
+    kfree(qout);
+}
+
+void cmd_crawl(const char* args) {
+    while (*args == ' ') args++;
+    if (*args == '\0') {
+        vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+        vga_puts("Uso: crawl <url> [profundidade=1] [max_paginas=8] [-ext]\n");
+        vga_puts("Ex.: crawl http://info.cern.ch 1 6\n");
+        vga_puts("     crawl https://example.com 0 1\n");
+        vga_puts("Dica: pressione ESC durante o crawl para interromper com seguranca.\n");
+        return;
+    }
+
+    char url[MIGSEARCH_URL_LEN] = "";
+    int depth = 1;
+    int max_pages = 8;
+    int allow_ext = 0;
+
+    const char* p = args;
+    int arg_i = 0;
+    while (*p) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        char tok[MIGSEARCH_URL_LEN];
+        size_t tl = 0;
+        while (*p && *p != ' ' && tl + 1 < sizeof(tok)) tok[tl++] = *p++;
+        tok[tl] = '\0';
+
+        if (strcmp(tok, "-ext") == 0 || strcmp(tok, "--ext") == 0) {
+            allow_ext = 1;
+        } else if (arg_i == 0) {
+            strncpy(url, tok, sizeof(url) - 1);
+            arg_i++;
+        } else if (arg_i == 1) {
+            depth = atoi(tok);
+            arg_i++;
+        } else if (arg_i == 2) {
+            max_pages = atoi(tok);
+            arg_i++;
+        }
+    }
+
+    char line[256];
+    vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
+    snprintf(line, sizeof(line), "[migCrawler] Rastejando %s (prof=%d, max=%d%s)... [ESC cancela]\n",
+             url, depth, max_pages, allow_ext ? ", links externos ON" : ", mesmo dominio");
+    vga_puts(line);
+
+    msearch_crawl_stats_t cst;
+    migsearch_crawl(url, depth, max_pages, allow_ext, &cst, cli_crawl_progress_cb);
+
+    vga_set_color(cst.pages_indexed > 0 ? VGA_COLOR_LIGHT_GREEN : VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
+    snprintf(line, sizeof(line),
+             "[migCrawler] Concluido em %u ms | Baixadas: %d | Indexadas: %d | Links: %d | robots.txt: %d%s\n",
+             (unsigned int)cst.elapsed_ms, cst.pages_fetched, cst.pages_indexed,
+             cst.links_discovered, cst.robots_blocked, cst.aborted ? " [ABORTADO]" : "");
+    vga_puts(line);
+    if (cst.pages_indexed > 0) {
+        vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
+        vga_puts("[migSearch] PageRank recalculado e indice salvo em /migsearch.idx!\n");
+    } else if (cst.last_error[0]) {
+        vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
+        vga_puts("  Motivo: "); vga_puts(cst.last_error); vga_putc('\n');
+    }
+}
+
+void cmd_index(const char* args) {
+    while (*args == ' ') args++;
+    char line[256];
+
+    if (strcmp(args, "local") == 0 || strcmp(args, "reindex") == 0) {
+        int n = migsearch_index_migfs();
+        int s = migsearch_save();
+        vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+        snprintf(line, sizeof(line), "[migSearch] %d arquivo(s) do MIGFS indexado(s) (%s).\n",
+                 n > 0 ? n : 0, s == 0 ? "salvo em /migsearch.idx" : "erro ao salvar");
+        vga_puts(line);
+        return;
+    }
+    if (strcmp(args, "save") == 0) {
+        if (migsearch_save() == 0) {
+            vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+            vga_puts("[migSearch] Indice persistido em /migsearch.idx com sucesso!\n");
+        } else {
+            vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
+            vga_puts("[migSearch] Falha ao salvar /migsearch.idx.\n");
+        }
+        return;
+    }
+    if (strcmp(args, "clear") == 0) {
+        migsearch_clear();
+        migsearch_save();
+        vga_set_color(VGA_COLOR_YELLOW, VGA_COLOR_BLACK);
+        vga_puts("[migSearch] Indice limpo e zerado em disco.\n");
+        return;
+    }
+    if (strncmp(args, "auto ", 5) == 0) {
+        int en = (strcmp(args + 5, "on") == 0 || strcmp(args + 5, "1") == 0);
+        migsearch_set_auto_index(en);
+        vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
+        vga_puts(en ? "[migSearch] Auto-indexacao do migBrowser ATIVADA.\n"
+                    : "[migSearch] Auto-indexacao do migBrowser DESATIVADA.\n");
+        return;
+    }
+    if (strcmp(args, "list") == 0) {
+        vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
+        vga_puts("ID  ORIGEM   TOKENS  PR    URL\n");
+        vga_puts("----------------------------------------------------------------\n");
+        vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
+        int cnt = 0;
+        for (int i = 0; i < MIGSEARCH_MAX_DOCS && cnt < 24; i++) {
+            const msearch_doc_t* d = migsearch_get_doc(i);
+            if (!d) continue;
+            const char* b = (d->src_type == MSEARCH_SRC_MIGFS) ? "LOCAL" :
+                            (d->src_type == MSEARCH_SRC_CRAWL) ? "CRAWL" : "WEB  ";
+            char pr_s[16];
+            cli_fmt_q10(d->pagerank_q10, pr_s, sizeof(pr_s));
+            snprintf(line, sizeof(line), " %d  [%s]  %u tok  PR %s  %s\n",
+                     i, b, (unsigned int)d->token_count, pr_s, d->url);
+            vga_puts(line);
+            cnt++;
+        }
+        if (cnt == 0) vga_puts("(nenhum documento indexado)\n");
+        return;
+    }
+
+    msearch_stats_t st;
+    migsearch_get_stats(&st);
+    const privacy_state_t* ps = privacy_get_state();
+
+    vga_set_color(VGA_COLOR_LIGHT_CYAN, VGA_COLOR_BLACK);
+    vga_puts("================= migSearch v1.0 (Bare-Metal) =================\n");
+    vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);
+    snprintf(line, sizeof(line), "  Documentos:   %u / %d (Local: %u | Web: %u | Crawl: %u)\n",
+             (unsigned int)st.doc_count, MIGSEARCH_MAX_DOCS,
+             (unsigned int)st.local_docs, (unsigned int)st.web_docs, (unsigned int)st.crawl_docs);
+    vga_puts(line);
+    snprintf(line, sizeof(line), "  Vocabulario:  %u / %d termos | Postings: %u / %d\n",
+             (unsigned int)st.term_count, MIGSEARCH_MAX_TERMS,
+             (unsigned int)st.posting_count, MIGSEARCH_MAX_POSTINGS);
+    vga_puts(line);
+    snprintf(line, sizeof(line), "  Tokens:       %u (media %u/doc) | RAM: %u KB\n",
+             (unsigned int)st.total_tokens, (unsigned int)st.avg_doc_len,
+             (unsigned int)(st.ram_bytes / 1024U));
+    vga_puts(line);
+    snprintf(line, sizeof(line), "  Persistencia: /migsearch.idx (%u bytes) [%s]\n",
+             (unsigned int)st.disk_bytes, st.persisted ? "OK" : "PENDENTE");
+    vga_puts(line);
+    snprintf(line, sizeof(line), "  Auto-index:   %s%s\n",
+             st.auto_index ? "ON" : "OFF",
+             (ps && ps->stealth_mode) ? " (pausado por migShield Stealth)" : "");
+    vga_puts(line);
+    vga_set_color(VGA_COLOR_LIGHT_GREY, VGA_COLOR_BLACK);
+    vga_puts("  Subcomandos: index [status | local | list | save | clear | auto on|off]\n");
 }

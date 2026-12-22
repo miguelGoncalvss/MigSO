@@ -7,6 +7,9 @@ static ata_drive_info_t ata_drives[ATA_MAX_DRIVES];
 static int ata_drive_total = 0;
 static int ata_primary_idx = -1;
 
+// Consultas ao status antes de desistir: alguns segundos, pois um disco lento nao e um disco com defeito
+#define ATA_TIMEOUT 5000000
+
 static inline void ata_delay_400ns(uint16_t ctrl_port) {
     inb(ctrl_port);
     inb(ctrl_port);
@@ -15,7 +18,7 @@ static inline void ata_delay_400ns(uint16_t ctrl_port) {
 }
 
 static int ata_wait_ready_port(uint16_t io_base) {
-    int timeout = 100000;
+    int timeout = ATA_TIMEOUT;
     while (timeout--) {
         unsigned char status = inb(io_base + 7);
         if (!(status & ATA_STATUS_BSY)) return 0;
@@ -24,7 +27,7 @@ static int ata_wait_ready_port(uint16_t io_base) {
 }
 
 static int ata_wait_drq_port(uint16_t io_base) {
-    int timeout = 100000;
+    int timeout = ATA_TIMEOUT;
     while (timeout--) {
         unsigned char status = inb(io_base + 7);
         if (status & ATA_STATUS_ERR) return -1;
@@ -216,6 +219,9 @@ int ata_drive_write_sectors(int drive_idx, uint32_t lba, uint32_t count, const v
             __asm__ volatile ("cld; rep outsw" : "+S"(ptr), "+c"(words) : "d"(io) : "memory");
             ata_delay_400ns(ctrl);
         }
+
+        // O erro do ultimo setor so aparece no status depois que o disco termina de gravar
+        if (ata_wait_ready_port(io) != 0 || (inb(io + 7) & ATA_STATUS_ERR)) return -3;
 
         cur_lba += batch;
         remaining -= batch;

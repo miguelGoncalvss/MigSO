@@ -145,11 +145,13 @@ static void gb_lcd_draw_line_cb(struct gb_s *gb, const uint8_t *pixels, const ui
     }
 }
 
-void gameboy_sync_save(void) {
+int gameboy_sync_save(void) {
     if (gb_sram_is_dirty && gb_save_name[0] != '\0' && gb_sram_buf) {
-        migfs_write(gb_save_name, (const char*)gb_sram_buf, GB_SRAM_SIZE);
+        int ret = migfs_write(gb_save_name, (const char*)gb_sram_buf, GB_SRAM_SIZE);
+        if (ret != 0) return ret; // Continua pendente para a proxima tentativa
         gb_sram_is_dirty = 0;
     }
+    return 0;
 }
 
 static void draw_retro_bezel(const char* game_title) {
