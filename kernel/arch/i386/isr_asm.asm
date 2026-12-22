@@ -5,6 +5,7 @@ extern _isr_handler_c
 extern _keyboard_handler_c
 extern _timer_handler_c
 extern _mouse_handler_c
+extern _e1000_handler_c
 
 %macro ISR_NOERRCODE 1
 global _isr%1
@@ -170,6 +171,36 @@ mouse_isr_wrapper:
     mov gs, ax
 
     call _mouse_handler_c
+
+    pop eax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+
+    popa
+    iret
+
+; ============================================================
+; ISR da Placa de Rede e1000 (IRQ definida pelo PCI)
+; ============================================================
+global _e1000_isr_wrapper
+global e1000_isr_wrapper
+
+_e1000_isr_wrapper:
+e1000_isr_wrapper:
+    pusha
+
+    mov ax, ds
+    push eax
+
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+
+    call _e1000_handler_c
 
     pop eax
     mov ds, ax

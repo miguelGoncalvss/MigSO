@@ -4,6 +4,8 @@
 #include <libc/stdint.h>
 #include <libc/stddef.h>
 
+#define E1000_NUM_RX_DESC   256     // 1 pagina de descritores; cobre as 4 conexoes TCP com a janela cheia
+
 typedef struct {
     int      detected;        // 1 se alguma placa de rede PCI (Class 0x02) foi encontrada
     int      driver_ready;    // 1 se o driver ativo (Intel e1000) foi inicializado com DMA RX/TX
@@ -27,6 +29,7 @@ typedef struct {
 } e1000_info_t;
 
 int                 e1000_init(void);
+void                e1000_handler_c(void);
 int                 e1000_is_ready(void);
 int                 e1000_link_up(void);
 uint32_t            e1000_get_speed_mbps(void);
