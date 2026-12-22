@@ -1053,14 +1053,14 @@ void cmd_curl(const char* args) {
     if (outfile[0]) {
         char full[64];
         shell_resolve_path(outfile, full, sizeof(full));
-        if (migfs_exists(full)) migfs_delete(full);
-        if (migfs_create(full, (const char*)resp.body, resp.body_len, 0) == 0) {
-            migfs_sync_to_disk();
+        int ret = migfs_create(full, (const char*)resp.body, resp.body_len, 0);
+        if (ret == 0) {
             vga_set_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK);
             vga_puts("[SAVED] Gravado em "); vga_puts(full); vga_putc('\n');
         } else {
             vga_set_color(VGA_COLOR_LIGHT_RED, VGA_COLOR_BLACK);
-            vga_puts("[ERRO] Falha ao gravar arquivo no MIGFS.\n");
+            vga_puts((ret == MIGFS_ERR_NOSPACE) ? "[ERRO] Disco cheio: arquivo nao gravado.\n"
+                                                : "[ERRO] Falha ao gravar arquivo no MIGFS.\n");
         }
     } else {
         vga_set_color(VGA_COLOR_WHITE, VGA_COLOR_BLACK);

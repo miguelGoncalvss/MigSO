@@ -217,6 +217,9 @@ int ata_drive_write_sectors(int drive_idx, uint32_t lba, uint32_t count, const v
             ata_delay_400ns(ctrl);
         }
 
+        // O erro do ultimo setor so aparece no status depois que o disco termina de gravar
+        if (ata_wait_ready_port(io) != 0 || (inb(io + 7) & ATA_STATUS_ERR)) return -3;
+
         cur_lba += batch;
         remaining -= batch;
     }

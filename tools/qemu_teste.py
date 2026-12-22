@@ -40,7 +40,7 @@ def tecla(c):
 
 
 class VM:
-    def __init__(self, img=None, mem="256M", log=None, gravar=False, extra=()):
+    def __init__(self, img=None, mem="256M", log=None, gravar=False, extra=(), drive=None):
         self.img = img or os.path.join(RAIZ, "migOS.img")
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -48,7 +48,8 @@ class VM:
         self.log = log or os.path.join(RAIZ, "build", "serial_%d.log" % self.porta)
         if os.path.exists(self.log):
             os.remove(self.log)
-        drive = "format=raw,file=" + self.img + ("" if gravar else ",snapshot=on")
+        # drive: opcoes proprias do disco de boot (ex.: registro de escritas, erro simulado)
+        drive = drive or "format=raw,file=" + self.img + ("" if gravar else ",snapshot=on")
         self.proc = subprocess.Popen(
             [QEMU, "-m", mem, "-vga", "none",
              "-device", "VGA,vgamem_mb=32,edid=on,xres=1280,yres=720",

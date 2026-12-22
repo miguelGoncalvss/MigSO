@@ -14,7 +14,7 @@ int gameboy_launch(const char* rom_filename);
 /**
  * Salva a SRAM do cartucho (Save Game) no disco ATA persistente (MIGFS).
  */
-void gameboy_sync_save(void);
+int  gameboy_sync_save(void);
 
 /**
  * Exibe informacoes e status do cartucho carregado.

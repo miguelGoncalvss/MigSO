@@ -125,7 +125,7 @@ int setup_install_to_disk(int target_disk_id, const char* username, const char* 
     cfg->boot_to_gui = boot_to_gui ? 1 : 0;
     cfg->power_profile = power_profile;
     cfg->installed = 1;
-    sysconfig_save();
+    if (sysconfig_save() != 0) return -11; // Sem isso o disco destino receberia a configuracao antiga
 
     // 4. Formata e grava o sistema de arquivos MIGFS completo com flag INSTALLED!
     if (progress_cb) progress_cb(80, "Formatando MIGFS e gravando arquivos do sistema no disco...");

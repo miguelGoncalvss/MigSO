@@ -6,8 +6,13 @@
 #include <drivers/ata.h>
 #include <drivers/disk.h>
 #include <drivers/rtc.h>
+#include <drivers/serial.h>
 
 static migfs_file_t file_table[MIGFS_MAX_FILES];
+// Espelho exato da tabela gravada no disco de boot: define quais setores estao ocupados.
+// Uma entrada em uso aqui e livre em file_table e um arquivo que nao pode ser carregado.
+static migfs_disk_entry_t disk_table[MIGFS_MAX_FILES];
+static migfs_disk_entry_t next_table[MIGFS_MAX_FILES]; // Rascunho da proxima tabela
 static int migfs_is_disk_backed = 0;
 static uint32_t migfs_sb_flags = 0;
 
@@ -20,106 +25,237 @@ int migfs_is_install_media(void) {
            ((migfs_sb_flags & MIGFS_SB_FLAG_INSTALLED) == 0);
 }
 
-// Sincroniza todos os arquivos da RAM para qualquer disco destino (IDE ou SATA AHCI) em lotes multi-setor!
+static uint32_t sectors_for(uint32_t size) {
+    return size / 512 + ((size % 512) ? 1 : 0);
+}
+
+static uint32_t entry_sectors(const migfs_disk_entry_t* e) {
+    uint32_t needed = sectors_for(e->size);
+    return (e->sector_count > needed) ? e->sector_count : needed;
+}
+
+static uint32_t disk_total_sectors(int disk_id) {
+    const disk_device_t* d = disk_get(disk_id);
+    return (d && d->total_sectors) ? d->total_sectors : 32000;
+}
+
+static int entry_is_valid(const migfs_disk_entry_t* e, uint32_t total) {
+    uint32_t count = entry_sectors(e);
+    if (count == 0) return 1;
+    return e->start_sector >= MIGFS_DATA_START_LBA && e->start_sector < total &&
+           count <= total - e->start_sector;
+}
+
+// Primeira sequencia livre com 'count' setores no disco de boot, ou 0 se nao houver
+static uint32_t find_free_extent(uint32_t count) {
+    uint32_t total = disk_total_sectors(disk_get_boot_id());
+    uint32_t start = MIGFS_DATA_START_LBA;
+    int moved;
+
+    do {
+        if (start >= total || count > total - start) return 0;
+        moved = 0;
+        for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
+            const migfs_disk_entry_t* e = &disk_table[i];
+            if (!e->in_use || !entry_is_valid(e, total)) continue;
+            uint32_t end = e->start_sector + entry_sectors(e);
+            if (start < end && e->start_sector < start + count) {
+                start = end;
+                moved = 1;
+            }
+        }
+    } while (moved);
+    return start;
+}
+
+static int write_file_data(int disk_id, uint32_t lba, const char* data, uint32_t size) {
+    uint32_t full_sectors = size / 512;
+    uint32_t tail_bytes = size % 512;
+    if (!data) return 0;
+
+    if (full_sectors > 0 && disk_write(disk_id, lba, full_sectors, data) != 0) return -1;
+    if (tail_bytes > 0) {
+        char sec_buf[512];
+        memset(sec_buf, 0, 512);
+        memcpy(sec_buf, data + (full_sectors * 512), tail_bytes);
+        if (disk_write(disk_id, lba + full_sectors, 1, sec_buf) != 0) return -1;
+    }
+    return 0;
+}
+
+static int write_superblock(int disk_id, const migfs_disk_entry_t* entries, uint32_t sb_flags) {
+    migfs_superblock_t sb;
+    memset(&sb, 0, sizeof(sb));
+    sb.magic = MIGFS_MAGIC;
+    sb.version = MIGFS_VERSION;
+    sb.next_free_lba = MIGFS_DATA_START_LBA;
+    for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
+        if (!entries[i].in_use) continue;
+        uint32_t end = entries[i].start_sector + entry_sectors(&entries[i]);
+        if (end > sb.next_free_lba) sb.next_free_lba = end;
+        sb.file_count++;
+    }
+    sb.total_sectors = disk_total_sectors(disk_id);
+    sb.flags = sb_flags;
+    strncpy(sb.label, (sb_flags & MIGFS_SB_FLAG_INSTALLED) ? "migOS_INSTALLED_HD" : "migOS_PERSISTENT_HD", 31);
+    sb.label[31] = '\0';
+    return disk_write(disk_id, MIGFS_SUPER_LBA, 1, &sb);
+}
+
+static void fill_entry(migfs_disk_entry_t* e, const migfs_file_t* f, uint32_t start, uint32_t count) {
+    memset(e, 0, sizeof(*e));
+    strncpy(e->name, f->name, MIGFS_MAX_FILENAME - 1);
+    e->size = f->size;
+    e->flags = f->flags;
+    e->start_sector = start;
+    e->sector_count = count;
+    e->in_use = 1;
+    e->created_time = f->created_time;
+    e->modified_time = f->modified_time;
+}
+
+// Efetiva next_table no disco de boot gravando so os setores que mudaram. Cada setor da
+// tabela e gravado inteiro ou nao e gravado, entao uma queda deixa a entrada antiga ou a nova.
+static int commit_next_table(void) {
+    int boot_id = disk_get_boot_id();
+    const uint8_t* next = (const uint8_t*)next_table;
+    uint8_t* mirror = (uint8_t*)disk_table;
+
+    for (uint32_t s = 0; s < MIGFS_FILE_TABLE_SECTORS; s++) {
+        if (memcmp(mirror + s * 512, next + s * 512, 512) == 0) continue;
+        if (disk_write(boot_id, MIGFS_FILE_TABLE_LBA + s, 1, next + s * 512) != 0) return MIGFS_ERR_IO;
+        memcpy(mirror + s * 512, next + s * 512, 512);
+    }
+
+    // A tabela ja vale por si: a carga so usa do superbloco a assinatura e as flags
+    if (write_superblock(boot_id, disk_table, migfs_sb_flags) != 0) {
+        klog("MIGFS", "Falha ao atualizar o superbloco (tabela ja gravada)");
+    }
+    disk_flush(boot_id);
+    return 0;
+}
+
+// Persiste o arquivo f no slot: conteudo em area livre, depois a tabela, depois o superbloco.
+// Nao altera file_table: quem chama so publica a mudanca na RAM se o retorno for 0.
+static int commit_file(size_t slot, const migfs_file_t* f, int write_data) {
+    if (!migfs_is_disk_backed) return 0; // Sem disco MIGFS: arquivos so na RAM
+
+    const migfs_disk_entry_t* old = &disk_table[slot];
+    int boot_id = disk_get_boot_id();
+    uint32_t start = old->start_sector;
+    uint32_t count = old->sector_count;
+
+    if (write_data || f->dirty || !old->in_use) {
+        count = sectors_for(f->size);
+        start = 0;
+        if (count > 0) {
+            start = find_free_extent(count);
+            if (start == 0) {
+                // Sem area livre: so resta regravar por cima, se couber no lugar atual
+                if (!old->in_use || entry_sectors(old) < count ||
+                    !entry_is_valid(old, disk_total_sectors(boot_id))) {
+                    return MIGFS_ERR_NOSPACE;
+                }
+                start = old->start_sector;
+            }
+            if (write_file_data(boot_id, start, f->data, f->size) != 0) return MIGFS_ERR_IO;
+            disk_flush(boot_id); // O conteudo precisa chegar ao disco antes da tabela
+        }
+    }
+
+    memcpy(next_table, disk_table, sizeof(next_table));
+    fill_entry(&next_table[slot], f, start, count);
+    return commit_next_table();
+}
+
+static int commit_delete(size_t slot) {
+    if (!migfs_is_disk_backed || !disk_table[slot].in_use) return 0;
+    memcpy(next_table, disk_table, sizeof(next_table));
+    memset(&next_table[slot], 0, sizeof(next_table[slot]));
+    return commit_next_table();
+}
+
+// Grava todos os arquivos da RAM, de forma compacta, em qualquer disco destino (IDE ou SATA AHCI).
+// Usado pelo instalador e para formatar; o dia a dia usa commit_file.
 int migfs_sync_to_disk_device(int disk_id, uint32_t sb_flags) {
-    const disk_device_t* target = disk_get(disk_id);
-    if (!target) {
+    if (!disk_get(disk_id)) {
         return -1;
+    }
+
+    // O disco de boot ja tem os arquivos: basta gravar pendencias e trocar as flags
+    if (disk_id == disk_get_boot_id() && migfs_is_disk_backed) {
+        int ret = migfs_sync_to_disk();
+        if (ret != 0) return ret;
+        if (write_superblock(disk_id, disk_table, sb_flags) != 0) return -3;
+        disk_flush(disk_id);
+        migfs_sb_flags = sb_flags;
+        return 0;
     }
 
     static migfs_disk_entry_t sync_entries[MIGFS_MAX_FILES];
     memset(sync_entries, 0, sizeof(sync_entries));
 
+    // Distribui os arquivos e confere o espaco antes de gravar qualquer setor
+    uint32_t total = disk_total_sectors(disk_id);
     uint32_t current_lba = MIGFS_DATA_START_LBA;
-    uint32_t active_count = 0;
-
+    if (total <= current_lba) return MIGFS_ERR_NOSPACE;
     for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
         if (file_table[i].in_use && file_table[i].name[0] != '\0') {
-            strncpy(sync_entries[i].name, file_table[i].name, MIGFS_MAX_FILENAME - 1);
-            sync_entries[i].name[MIGFS_MAX_FILENAME - 1] = '\0';
-            sync_entries[i].size = file_table[i].size;
-            sync_entries[i].flags = file_table[i].flags;
-            sync_entries[i].created_time = file_table[i].created_time;
-            sync_entries[i].modified_time = file_table[i].modified_time;
-            sync_entries[i].in_use = 1;
+            uint32_t sectors = sectors_for(file_table[i].size);
+            if (sectors > total - current_lba) return MIGFS_ERR_NOSPACE;
+            fill_entry(&sync_entries[i], &file_table[i], sectors ? current_lba : 0, sectors);
+            current_lba += sectors;
+        }
+    }
 
-            uint32_t sectors = (file_table[i].size + 511) / 512;
-            if (sectors == 0 && file_table[i].size > 0) sectors = 1;
-
-            sync_entries[i].sector_count = sectors;
-            sync_entries[i].start_sector = current_lba;
-
-            if (sectors > 0 && file_table[i].data) {
-                uint32_t full_sectors = file_table[i].size / 512;
-                if (full_sectors > 0) {
-                    if (disk_write(disk_id, current_lba, full_sectors, file_table[i].data) != 0) {
-                        return -2;
-                    }
-                }
-                uint32_t tail_bytes = file_table[i].size % 512;
-                if (tail_bytes > 0) {
-                    char sec_buf[512];
-                    memset(sec_buf, 0, 512);
-                    memcpy(sec_buf, file_table[i].data + (full_sectors * 512), tail_bytes);
-                    if (disk_write(disk_id, current_lba + full_sectors, 1, sec_buf) != 0) {
-                        return -2;
-                    }
-                }
-            }
-
-            current_lba += (sectors > 0) ? sectors : 1;
-            active_count++;
+    for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
+        if (sync_entries[i].in_use &&
+            write_file_data(disk_id, sync_entries[i].start_sector, file_table[i].data, file_table[i].size) != 0) {
+            return -2;
         }
     }
 
     if (disk_write(disk_id, MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, sync_entries) != 0) {
         return -2;
     }
-
-    migfs_superblock_t sb;
-    memset(&sb, 0, sizeof(sb));
-    sb.magic = MIGFS_MAGIC;
-    sb.version = MIGFS_VERSION;
-    sb.file_count = active_count;
-    sb.next_free_lba = current_lba;
-    sb.total_sectors = target->total_sectors ? target->total_sectors : 32000;
-    sb.flags = sb_flags;
-    strncpy(sb.label, (sb_flags & MIGFS_SB_FLAG_INSTALLED) ? "migOS_INSTALLED_HD" : "migOS_PERSISTENT_HD", 31);
-    sb.label[31] = '\0';
-
-    if (disk_write(disk_id, MIGFS_SUPER_LBA, 1, &sb) != 0) {
+    if (write_superblock(disk_id, sync_entries, sb_flags) != 0) {
         return -3;
     }
     disk_flush(disk_id);
 
     if (disk_id == disk_get_boot_id()) {
+        memcpy(disk_table, sync_entries, sizeof(disk_table));
         migfs_sb_flags = sb_flags;
         migfs_is_disk_backed = 1;
     }
     return 0;
 }
 
-// Sincroniza todos os arquivos da memoria RAM com o disco de boot atual
+// Grava no disco de boot o que ainda estiver so na RAM (as operacoes de arquivo ja persistem sozinhas)
 int migfs_sync_to_disk(void) {
-    int boot_id = disk_get_boot_id();
-    if (boot_id >= 0) {
-        return migfs_sync_to_disk_device(boot_id, migfs_sb_flags);
+    if (!migfs_is_disk_backed) return -1;
+
+    int result = 0;
+    for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
+        if (!file_table[i].in_use || (!file_table[i].dirty && disk_table[i].in_use)) continue;
+        int ret = commit_file(i, &file_table[i], 1);
+        if (ret == 0) file_table[i].dirty = 0;
+        else result = ret;
     }
-    return -1;
+    disk_flush(disk_get_boot_id());
+    return result;
 }
 
 // Carrega os arquivos persistidos do disco de boot para a memoria
 int migfs_load_from_disk(void) {
     int boot_id = disk_get_boot_id();
-    if (boot_id < 0 && !ata_is_available()) {
+    if (boot_id < 0) {
         return -1;
     }
 
     migfs_superblock_t sb;
     memset(&sb, 0, sizeof(sb));
-    int r_sb = (boot_id >= 0) ? disk_read(boot_id, MIGFS_SUPER_LBA, 1, &sb)
-                              : ata_read_sectors(MIGFS_SUPER_LBA, 1, &sb);
-    if (r_sb != 0) {
+    if (disk_read(boot_id, MIGFS_SUPER_LBA, 1, &sb) != 0) {
         return -2;
     }
 
@@ -127,15 +263,11 @@ int migfs_load_from_disk(void) {
         return -3; // Superbloco invalido ou disco virgem
     }
 
-    migfs_sb_flags = sb.flags;
-
-    static migfs_disk_entry_t load_entries[MIGFS_MAX_FILES];
-    memset(load_entries, 0, sizeof(load_entries));
-    int r_tbl = (boot_id >= 0) ? disk_read(boot_id, MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, load_entries)
-                               : ata_read_sectors(MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, load_entries);
-    if (r_tbl != 0) {
+    if (disk_read(boot_id, MIGFS_FILE_TABLE_LBA, MIGFS_FILE_TABLE_SECTORS, disk_table) != 0) {
+        memset(disk_table, 0, sizeof(disk_table));
         return -4;
     }
+    migfs_sb_flags = sb.flags;
 
     // Limpa tabela em memoria antes de preencher
     for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
@@ -146,38 +278,40 @@ int migfs_load_from_disk(void) {
     }
 
     uint32_t now = rtc_get_unix_timestamp();
+    uint32_t total = disk_total_sectors(boot_id);
+    int lost = 0;
 
     for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
-        if (load_entries[i].in_use && load_entries[i].name[0] != '\0') {
-            uint32_t sectors = load_entries[i].sector_count;
-            uint32_t alloc_sz = load_entries[i].size + 1;
-            if (sectors * 512 + 1 > alloc_sz) alloc_sz = sectors * 512 + 1;
+        const migfs_disk_entry_t* e = &disk_table[i];
+        if (e->in_use && e->name[0] != '\0') {
+            uint32_t sectors = entry_sectors(e);
+            char* file_buf = entry_is_valid(e, total) ? (char*)kmalloc(sectors * 512 + 1) : NULL;
 
-            char* file_buf = (char*)kmalloc(alloc_sz);
-            if (!file_buf) {
+            // Se nao puder ser lido, o arquivo fica fora da lista, mas continua em disk_table:
+            // a entrada e os setores dele sao preservados no disco
+            if (!file_buf || (e->size > 0 && disk_read(boot_id, e->start_sector, sectors, file_buf) != 0)) {
+                kfree(file_buf);
+                klog("MIGFS", "Arquivo ilegivel preservado no disco:");
+                klog("MIGFS", e->name);
+                lost++;
                 continue;
             }
 
-            strncpy(file_table[i].name, load_entries[i].name, MIGFS_MAX_FILENAME - 1);
+            strncpy(file_table[i].name, e->name, MIGFS_MAX_FILENAME - 1);
             file_table[i].name[MIGFS_MAX_FILENAME - 1] = '\0';
-            file_table[i].size = load_entries[i].size;
-            file_table[i].flags = load_entries[i].flags;
-            file_table[i].created_time = load_entries[i].created_time ? load_entries[i].created_time : now;
-            file_table[i].modified_time = load_entries[i].modified_time ? load_entries[i].modified_time : now;
+            file_table[i].size = e->size;
+            file_table[i].flags = e->flags;
+            file_table[i].created_time = e->created_time ? e->created_time : now;
+            file_table[i].modified_time = e->modified_time ? e->modified_time : now;
             file_table[i].data = file_buf;
+            file_table[i].data[e->size] = '\0';
             file_table[i].in_use = 1;
-
-            if (load_entries[i].size > 0 && sectors > 0) {
-                if (boot_id >= 0) {
-                    disk_read(boot_id, load_entries[i].start_sector, sectors, file_table[i].data);
-                } else {
-                    ata_read_sectors(load_entries[i].start_sector, sectors, file_table[i].data);
-                }
-            }
-            file_table[i].data[load_entries[i].size] = '\0';
         }
     }
 
+    if (lost > 0) {
+        printf("[MIGFS] AVISO: %d arquivo(s) ilegivel(is). Preservados no disco, mas fora da lista.\n", lost);
+    }
     migfs_is_disk_backed = 1;
     return 0;
 }
@@ -325,17 +459,27 @@ void migfs_init(void) {
 
     // Tenta carregar os arquivos existentes do disco
     int ret = migfs_load_from_disk();
-    if (ret != 0 || migfs_get_file_count() == 0) {
-        // Se o disco ainda nao foi formatado, cria os arquivos padrao e salva no disco
-        migfs_load_embedded_files();
-        migfs_sync_to_disk();
+    if (ret == 0) {
+        for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
+            if (disk_table[i].in_use) return;
+        }
+    } else {
+        // Disco de outro sistema ou com falha de leitura: nunca grava nele sem o usuario pedir.
+        // A formatacao fica para o instalador
+        printf("[MIGFS] AVISO: %s Os arquivos ficarao so na RAM.\n",
+               (ret == -3) ? "disco sem MIGFS." : "disco ausente ou com falha de leitura.");
     }
+
+    // Cria os arquivos padrao (persistidos se o disco tiver um MIGFS vazio)
+    migfs_load_embedded_files();
 }
 
 int migfs_format_disk(void) {
     memset(file_table, 0, sizeof(file_table));
+    memset(disk_table, 0, sizeof(disk_table));
+    migfs_is_disk_backed = 0; // Cria os arquivos na RAM e depois grava tudo de uma vez
     migfs_load_embedded_files();
-    return migfs_sync_to_disk();
+    return migfs_sync_to_disk_device(disk_get_boot_id(), migfs_sb_flags);
 }
 
 void migfs_path_normalize(const char* path, char* out, size_t out_size) {
@@ -457,6 +601,44 @@ void migfs_get_parent_dir(const char* path, char* out_parent, size_t out_size) {
     }
 }
 
+// Slot livre na RAM e no disco. Recusa o nome de um arquivo preservado que nao pode ser carregado
+static int find_free_slot(const char* target) {
+    int slot = -4; // Limite maximo de arquivos atingido
+    for (int i = MIGFS_MAX_FILES - 1; i >= 0; i--) {
+        if (file_table[i].in_use) continue;
+        if (!disk_table[i].in_use) slot = i;
+        else if (strcasecmp(disk_table[i].name, target) == 0) return MIGFS_ERR_IO;
+    }
+    return slot;
+}
+
+static char* new_buffer(const char* content, size_t size) {
+    char* data = (char*)kmalloc(size + 1);
+    if (!data) return NULL;
+    if (content) memcpy(data, content, size);
+    else memset(data, 0, size);
+    data[size] = '\0';
+    return data;
+}
+
+// Troca o conteudo de f por data (que passa a pertencer ao MIGFS), persistindo antes de mudar a RAM
+static int replace_data(migfs_file_t* f, char* data, size_t size) {
+    migfs_file_t updated = *f;
+    updated.data = data;
+    updated.size = size;
+    updated.modified_time = rtc_get_unix_timestamp();
+
+    int ret = commit_file((size_t)(f - file_table), &updated, 1);
+    if (ret != 0) {
+        kfree(data);
+        return ret;
+    }
+    kfree(f->data);
+    updated.dirty = 0;
+    *f = updated;
+    return 0;
+}
+
 int migfs_create(const char* name, const char* content, size_t size, uint32_t flags) {
     if (!name || name[0] == '\0') return -1;
 
@@ -473,38 +655,27 @@ int migfs_create(const char* name, const char* content, size_t size, uint32_t fl
         return migfs_write(target, content, size);
     }
 
-    uint32_t now = rtc_get_unix_timestamp();
+    int slot = find_free_slot(target);
+    if (slot < 0) return slot;
 
-    // Localiza um slot livre na tabela de arquivos
-    for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
-        if (!file_table[i].in_use) {
-            strncpy(file_table[i].name, target, MIGFS_MAX_FILENAME - 1);
-            file_table[i].name[MIGFS_MAX_FILENAME - 1] = '\0';
-            file_table[i].size = size;
-            file_table[i].flags = flags;
-            file_table[i].created_time = now;
-            file_table[i].modified_time = now;
+    migfs_file_t f;
+    memset(&f, 0, sizeof(f));
+    strncpy(f.name, target, MIGFS_MAX_FILENAME - 1);
+    f.size = size;
+    f.flags = flags;
+    f.created_time = rtc_get_unix_timestamp();
+    f.modified_time = f.created_time;
+    f.in_use = 1;
+    f.data = new_buffer(content, size);
+    if (!f.data) return -3; // Falha de memoria no Heap
 
-            // Aloca buffer no Heap do Kernel via kmalloc
-            file_table[i].data = (char*)kmalloc(size + 1);
-            if (!file_table[i].data) {
-                file_table[i].name[0] = '\0';
-                return -3; // Falha de memoria no Heap
-            }
-
-            if (content && size > 0) {
-                memcpy(file_table[i].data, content, size);
-            }
-            file_table[i].data[size] = '\0';
-            file_table[i].in_use = 1;
-
-            // Persiste automaticamente no disco
-            migfs_sync_to_disk();
-            return 0;
-        }
+    int ret = commit_file((size_t)slot, &f, 1);
+    if (ret != 0) {
+        kfree(f.data);
+        return ret;
     }
-
-    return -4; // Limite maximo de arquivos atingido
+    file_table[slot] = f;
+    return 0;
 }
 
 int migfs_add_buffer(const char* name, char* data, size_t size, uint32_t flags) {
@@ -516,20 +687,19 @@ int migfs_add_buffer(const char* name, char* data, size_t size, uint32_t flags) 
 
     uint32_t now = rtc_get_unix_timestamp();
 
-    for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
-        if (!file_table[i].in_use) {
-            strncpy(file_table[i].name, target, MIGFS_MAX_FILENAME - 1);
-            file_table[i].name[MIGFS_MAX_FILENAME - 1] = '\0';
-            file_table[i].size = size;
-            file_table[i].flags = flags;
-            file_table[i].data = data;
-            file_table[i].created_time = now;
-            file_table[i].modified_time = now;
-            file_table[i].in_use = 1;
-            return 0;
-        }
-    }
-    return -4;
+    int i = find_free_slot(target);
+    if (i < 0) return i;
+
+    strncpy(file_table[i].name, target, MIGFS_MAX_FILENAME - 1);
+    file_table[i].name[MIGFS_MAX_FILENAME - 1] = '\0';
+    file_table[i].size = size;
+    file_table[i].flags = flags;
+    file_table[i].data = data;
+    file_table[i].created_time = now;
+    file_table[i].modified_time = now;
+    file_table[i].in_use = 1;
+    file_table[i].dirty = 1;
+    return 0;
 }
 
 migfs_file_t* migfs_open(const char* name) {
@@ -574,22 +744,11 @@ int migfs_write(const char* name, const char* content, size_t size) {
         return -2; // Arquivo somente leitura
     }
 
-    char* new_data = (char*)krealloc(f->data, size + 1);
-    if (!new_data) {
-        return -3; // Falha ao redimensionar buffer no Heap
+    char* data = new_buffer(content, size);
+    if (!data) {
+        return -3; // Falha de memoria no Heap
     }
-
-    f->data = new_data;
-    if (content && size > 0) {
-        memcpy(f->data, content, size);
-    }
-    f->data[size] = '\0';
-    f->size = size;
-    f->modified_time = rtc_get_unix_timestamp();
-
-    // Persiste automaticamente no disco ATA
-    migfs_sync_to_disk();
-    return 0;
+    return replace_data(f, data, size);
 }
 
 int migfs_append(const char* name, const char* content, size_t size) {
@@ -605,19 +764,14 @@ int migfs_append(const char* name, const char* content, size_t size) {
     }
 
     size_t new_size = f->size + size;
-    char* new_data = (char*)krealloc(f->data, new_size + 1);
-    if (!new_data) {
+    char* data = (char*)kmalloc(new_size + 1);
+    if (!data) {
         return -3;
     }
-
-    f->data = new_data;
-    memcpy(f->data + f->size, content, size);
-    f->size = new_size;
-    f->data[new_size] = '\0';
-    f->modified_time = rtc_get_unix_timestamp();
-
-    migfs_sync_to_disk();
-    return 0;
+    if (f->data) memcpy(data, f->data, f->size);
+    memcpy(data + f->size, content, size);
+    data[new_size] = '\0';
+    return replace_data(f, data, new_size);
 }
 
 int migfs_touch(const char* name) {
@@ -628,8 +782,12 @@ int migfs_touch(const char* name) {
         return migfs_create(name, "", 0, 0);
     }
 
-    f->modified_time = rtc_get_unix_timestamp();
-    migfs_sync_to_disk();
+    migfs_file_t updated = *f;
+    updated.modified_time = rtc_get_unix_timestamp();
+    int ret = commit_file((size_t)(f - file_table), &updated, 0);
+    if (ret != 0) return ret;
+    updated.dirty = 0;
+    *f = updated;
     return 0;
 }
 
@@ -643,19 +801,11 @@ int migfs_delete(const char* name) {
         return -2; // Nao e permitido deletar arquivo protegido
     }
 
-    if (f->data) {
-        kfree(f->data);
-        f->data = NULL;
-    }
+    int ret = commit_delete((size_t)(f - file_table));
+    if (ret != 0) return ret;
 
-    f->name[0] = '\0';
-    f->size = 0;
-    f->flags = 0;
-    f->in_use = 0;
-    f->created_time = 0;
-    f->modified_time = 0;
-
-    migfs_sync_to_disk();
+    kfree(f->data);
+    memset(f, 0, sizeof(*f));
     return 0;
 }
 
@@ -708,25 +858,21 @@ int migfs_mkdir(const char* path) {
         return -2; // Ja existe
     }
 
-    uint32_t now = rtc_get_unix_timestamp();
+    int slot = find_free_slot(target);
+    if (slot < 0) return slot;
 
-    for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
-        if (!file_table[i].in_use) {
-            strncpy(file_table[i].name, target, MIGFS_MAX_FILENAME - 1);
-            file_table[i].name[MIGFS_MAX_FILENAME - 1] = '\0';
-            file_table[i].size = 0;
-            file_table[i].data = NULL;
-            file_table[i].flags = MIGFS_FILE_DIRECTORY;
-            file_table[i].created_time = now;
-            file_table[i].modified_time = now;
-            file_table[i].in_use = 1;
+    migfs_file_t f;
+    memset(&f, 0, sizeof(f));
+    strncpy(f.name, target, MIGFS_MAX_FILENAME - 1);
+    f.flags = MIGFS_FILE_DIRECTORY;
+    f.created_time = rtc_get_unix_timestamp();
+    f.modified_time = f.created_time;
+    f.in_use = 1;
 
-            migfs_sync_to_disk();
-            return 0;
-        }
-    }
-
-    return -4;
+    int ret = commit_file((size_t)slot, &f, 1);
+    if (ret != 0) return ret;
+    file_table[slot] = f;
+    return 0;
 }
 
 int migfs_rmdir(const char* path) {
@@ -760,16 +906,11 @@ int migfs_rmdir(const char* path) {
 
             if ((strcmp(fname, target) == 0 || strcasecmp(fname, target) == 0) &&
                 (file_table[i].flags & MIGFS_FILE_DIRECTORY)) {
-                if (file_table[i].data) {
-                    kfree(file_table[i].data);
-                    file_table[i].data = NULL;
-                }
-                file_table[i].name[0] = '\0';
-                file_table[i].size = 0;
-                file_table[i].flags = 0;
-                file_table[i].in_use = 0;
+                int ret = commit_delete(i);
+                if (ret != 0) return ret;
 
-                migfs_sync_to_disk();
+                kfree(file_table[i].data);
+                memset(&file_table[i], 0, sizeof(file_table[i]));
                 return 0;
             }
         }
@@ -812,6 +953,11 @@ int migfs_move(const char* src, const char* dest) {
     }
     new_path[MIGFS_MAX_FILENAME - 1] = '\0';
 
+    // Monta os nomes novos em next_table, grava a tabela e so entao renomeia na RAM
+    static uint8_t renamed[MIGFS_MAX_FILES];
+    memset(renamed, 0, sizeof(renamed));
+    memcpy(next_table, disk_table, sizeof(next_table));
+
     if (sf->flags & MIGFS_FILE_DIRECTORY) {
         char old_prefix[MIGFS_MAX_FILENAME];
         char new_prefix[MIGFS_MAX_FILENAME];
@@ -824,18 +970,30 @@ int migfs_move(const char* src, const char* dest) {
                 if (strncmp(file_table[i].name, old_prefix, old_plen) == 0) {
                     char child_new[MIGFS_MAX_FILENAME];
                     snprintf(child_new, sizeof(child_new), "%s%s", new_prefix, file_table[i].name + old_plen);
-                    strncpy(file_table[i].name, child_new, MIGFS_MAX_FILENAME - 1);
-                    file_table[i].name[MIGFS_MAX_FILENAME - 1] = '\0';
+                    memset(next_table[i].name, 0, MIGFS_MAX_FILENAME);
+                    strncpy(next_table[i].name, child_new, MIGFS_MAX_FILENAME - 1);
+                    renamed[i] = 1;
                 }
             }
         }
     }
 
-    strncpy(sf->name, new_path, MIGFS_MAX_FILENAME - 1);
-    sf->name[MIGFS_MAX_FILENAME - 1] = '\0';
-    sf->modified_time = rtc_get_unix_timestamp();
+    size_t slot = (size_t)(sf - file_table);
+    uint32_t now = rtc_get_unix_timestamp();
+    memset(next_table[slot].name, 0, MIGFS_MAX_FILENAME);
+    strncpy(next_table[slot].name, new_path, MIGFS_MAX_FILENAME - 1);
+    next_table[slot].modified_time = now;
+    renamed[slot] = 1;
 
-    migfs_sync_to_disk();
+    if (migfs_is_disk_backed) {
+        int ret = commit_next_table();
+        if (ret != 0) return ret;
+    }
+
+    for (size_t i = 0; i < MIGFS_MAX_FILES; i++) {
+        if (renamed[i]) memcpy(file_table[i].name, next_table[i].name, MIGFS_MAX_FILENAME);
+    }
+    sf->modified_time = now;
     return 0;
 }
 

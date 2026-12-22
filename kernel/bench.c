@@ -2,6 +2,8 @@
 #include <kernel/task.h>
 #include <kernel/kheap.h>
 #include <arch/i386/timer.h>
+#include <arch/i386/cpu.h>
+#include <fs/migfs.h>
 #include <drivers/vga.h>
 #include <libc/stdio.h>
 #include <libc/string.h>
@@ -9,6 +11,9 @@
 #define HOG_TICKS       1500                    // 15 s a 100 Hz
 #define MEM_BLOCK_SIZE  (16U * 1024U * 1024U)   // 16 MB
 #define MEM_MARK        0xB16B00C5U
+#define FS_FILE         "bench.tmp"
+#define FS_WRITES       30
+#define FS_WRITE_SIZE   64
 
 static volatile unsigned int hog_end = 0;
 
@@ -56,13 +61,36 @@ static void bench_mem(void) {
            count, count * 16, errors);
 }
 
+// 30 gravacoes de 64 bytes no mesmo arquivo, cada uma persistida em disco. Mede com o TSC
+static void bench_fs(void) {
+    char data[FS_WRITE_SIZE];
+    uint32_t mhz = cpu_get_info()->freq_mhz;
+    uint32_t total_us = 0, max_us = 0;
+    int errors = 0;
+
+    if (mhz == 0) mhz = 1;
+    for (int i = 0; i < FS_WRITES; i++) {
+        memset(data, 'A' + (i % 26), sizeof(data));
+        uint64_t start = cpu_rdtsc();
+        if (migfs_write(FS_FILE, data, sizeof(data)) != 0) errors++;
+        uint32_t us = (uint32_t)(cpu_rdtsc() - start) / mhz;
+        total_us += us;
+        if (us > max_us) max_us = us;
+    }
+    migfs_delete(FS_FILE);
+    printf("[BENCH] fs: %d gravacoes de %d bytes: media %u us, max %u us, %d erros\n",
+           FS_WRITES, FS_WRITE_SIZE, (unsigned int)(total_us / FS_WRITES), (unsigned int)max_us, errors);
+}
+
 void cmd_bench(const char* args) {
     while (*args == ' ') args++;
     if (strcmp(args, "hog") == 0) {
         bench_hog();
     } else if (strcmp(args, "mem") == 0) {
         bench_mem();
+    } else if (strcmp(args, "fs") == 0) {
+        bench_fs();
     } else {
-        printf("Uso: bench hog | bench mem\n");
+        printf("Uso: bench hog | bench mem | bench fs\n");
     }
 }

@@ -611,6 +611,7 @@ static int gui_edit_len = 0;
 static int gui_cursor_pos = 0;
 static char gui_edit_filename[MIGFS_MAX_FILENAME] = "readme.txt";
 static int gui_edit_dirty = 0;
+static int gui_edit_save_failed = 0;
 static char gui_script_output[2048];
 
 static void gui_load_file_to_editor(const char* filename) {
@@ -630,12 +631,14 @@ static void gui_load_file_to_editor(const char* filename) {
     }
     gui_cursor_pos = 0;
     gui_edit_dirty = 0;
+    gui_edit_save_failed = 0;
 }
 
 static void gui_save_editor_file(void) {
-    migfs_write(gui_edit_filename, gui_edit_buf, (size_t)gui_edit_len);
-    gui_edit_dirty = 0;
-    sound_play_sfx(SFX_SUCCESS);
+    int ret = migfs_write(gui_edit_filename, gui_edit_buf, (size_t)gui_edit_len);
+    gui_edit_save_failed = (ret != 0);
+    if (ret == 0) gui_edit_dirty = 0;
+    sound_play_sfx(ret == 0 ? SFX_SUCCESS : SFX_ALERT);
 }
 
 // ============================================================
@@ -777,45 +780,55 @@ static char gui_files_title[64] = "migOS HD - /";
 
 static void execute_dialog_action(void) {
     if (!dialog_open) return;
+    int ret = 0;
 
     if (dialog_type == DIALOG_MKDIR) {
         if (dialog_input[0] != '\0') {
             char full_p[MIGFS_MAX_FILENAME];
             migfs_path_combine(gui_files_cwd, dialog_input, full_p, sizeof(full_p));
-            migfs_mkdir(full_p);
-            sound_play_sfx(SFX_SUCCESS);
+            ret = migfs_mkdir(full_p);
+            if (ret == 0) sound_play_sfx(SFX_SUCCESS);
         }
     } else if (dialog_type == DIALOG_NEW_FILE) {
         if (dialog_input[0] != '\0') {
             char full_p[MIGFS_MAX_FILENAME];
             migfs_path_combine(gui_files_cwd, dialog_input, full_p, sizeof(full_p));
-            migfs_create(full_p, "", 0, 0);
-            gui_load_file_to_editor(full_p);
-            sound_play_sfx(SFX_SUCCESS);
+            ret = migfs_create(full_p, "", 0, 0);
+            if (ret == 0) {
+                gui_load_file_to_editor(full_p);
+                sound_play_sfx(SFX_SUCCESS);
+            }
         }
     } else if (dialog_type == DIALOG_MOVE) {
         if (dialog_input[0] != '\0' && dialog_target_item[0] != '\0') {
             char full_p[MIGFS_MAX_FILENAME];
             migfs_path_combine(gui_files_cwd, dialog_input, full_p, sizeof(full_p));
-            migfs_move(dialog_target_item, full_p);
-            sound_play_sfx(SFX_SUCCESS);
+            ret = migfs_move(dialog_target_item, full_p);
+            if (ret == 0) sound_play_sfx(SFX_SUCCESS);
         }
     } else if (dialog_type == DIALOG_COPY) {
         if (dialog_input[0] != '\0' && dialog_target_item[0] != '\0') {
             char full_p[MIGFS_MAX_FILENAME];
             migfs_path_combine(gui_files_cwd, dialog_input, full_p, sizeof(full_p));
-            migfs_copy(dialog_target_item, full_p);
-            sound_play_sfx(SFX_SUCCESS);
+            ret = migfs_copy(dialog_target_item, full_p);
+            if (ret == 0) sound_play_sfx(SFX_SUCCESS);
         }
     } else if (dialog_type == DIALOG_DELETE) {
         if (dialog_target_item[0] != '\0') {
             if (migfs_is_dir(dialog_target_item)) {
-                migfs_rmdir(dialog_target_item);
+                ret = migfs_rmdir(dialog_target_item);
             } else {
-                migfs_delete(dialog_target_item);
+                ret = migfs_delete(dialog_target_item);
             }
-            sound_play_sfx(SFX_TRASH);
+            if (ret == 0) sound_play_sfx(SFX_TRASH);
         }
+    }
+
+    if (ret != 0) { // Mantem o dialogo aberto com o motivo
+        strcpy(dialog_prompt, (ret == MIGFS_ERR_NOSPACE) ? "ERRO: disco cheio." :
+                              (ret == MIGFS_ERR_IO) ? "ERRO: falha no disco." : "ERRO: operacao recusada.");
+        sound_play_sfx(SFX_ALERT);
+        return;
     }
 
     dialog_open = 0;
@@ -1007,7 +1020,8 @@ static void render_win_editor(gui_window_t* win) {
 
     // Linha de Status inferior do Editor
     char ed_status[80];
-    sprintf(ed_status, "%d B | %s", gui_edit_len, gui_edit_dirty ? "[Modificado]" : "[Salvo no Disco ATA]");
+    sprintf(ed_status, "%d B | %s", gui_edit_len, gui_edit_save_failed ? "[ERRO: nao foi salvo no disco]" :
+            gui_edit_dirty ? "[Modificado]" : "[Salvo no Disco ATA]");
     gui_draw_string_win(win, 14, win->h - 22, ed_status, GUI_COLOR_DARK_GRAY);
 }
 
@@ -1720,8 +1734,8 @@ void gui_launch_desktop(void) {
                     bring_window_to_front(WIN_ID_DESENHO);
                 } else if (hover_menu_item == 4) { // Save Active File
                     if (win_editor.is_open) gui_save_editor_file();
-                    else if (win_gameboy.is_open) { gameboy_sync_save(); sound_play_sfx(SFX_SUCCESS); }
-                    else { migfs_sync_to_disk(); sound_play_sfx(SFX_SUCCESS); }
+                    else if (win_gameboy.is_open) sound_play_sfx(gameboy_sync_save() == 0 ? SFX_SUCCESS : SFX_ALERT);
+                    else sound_play_sfx(migfs_sync_to_disk() == 0 ? SFX_SUCCESS : SFX_ALERT);
                 } else if (hover_menu_item == 5) { // Close Active Window (Z-Order)
                     for (int zi = NUM_GUI_WINDOWS - 1; zi >= 0; zi--) {
                         int wid = z_order[zi];
@@ -1868,8 +1882,7 @@ void gui_launch_desktop(void) {
                     selected_icon = 0;
                     prev_left_button = 0;
                 } else if (hover_menu_item == 5) { // Sync Disk (MIGFS)
-                    migfs_sync_to_disk();
-                    sound_play_sfx(SFX_SUCCESS);
+                    sound_play_sfx(migfs_sync_to_disk() == 0 ? SFX_SUCCESS : SFX_ALERT);
                 } else if (hover_menu_item == 6) { // Restart
                     reboot_system();
                 } else if (hover_menu_item == 7) { // Shut Down

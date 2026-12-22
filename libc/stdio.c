@@ -123,6 +123,7 @@ size_t fwrite(const void* ptr, size_t size, size_t count, FILE* stream) {
 
     if (mf && mf->data) {
         memcpy(mf->data + stream->pos, ptr, total_bytes);
+        mf->dirty = 1; // Gravado no proximo migfs_sync_to_disk
         stream->pos += total_bytes;
         return count;
     }
