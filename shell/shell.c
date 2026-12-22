@@ -1184,6 +1184,10 @@ void shell_execute(const char* command) {
         { "browser",  cmd_browser  },
         { "web",      cmd_browser  },
         { "migweb",   cmd_browser  },
+        { "search",   cmd_search   },
+        { "migsearch",cmd_search   },
+        { "crawl",    cmd_crawl    },
+        { "index",    cmd_index    },
     };
 
     for (size_t i = 0; i < sizeof(hw_cmd_table) / sizeof(hw_cmd_table[0]); i++) {
@@ -1270,6 +1274,7 @@ void shell_execute(const char* command) {
         vga_puts("  shark / tcpdump     - Analisador de pacotes estilo Wireshark (camadas + hex)\n");
         vga_puts("  curl / wget <url>   - Cliente HTTP/HTTPS (TLS 1.2 bare-metal) e download\n");
         vga_puts("  browser / web [url] - Abre o navegador grafico migBrowser (HTTPS bare-metal)\n");
+        vga_puts("  search / crawl / index - Motor de busca migSearch (BM25 + Crawler + MIGFS)\n");
         vga_puts("  e820 / ahci / power - Mapa RAM E820, SATA AHCI e perfil energia CPU\n");
         vga_puts("  lsblk / setup       - Lista discos IDE/SATA e abre Instalador migOS\n");
         vga_puts("  top / nice <pid><p> - Monitor ao vivo de CPU/RAM/GPU e prioridade\n");

@@ -40,5 +40,8 @@ void cmd_privacy(const char* args);
 void cmd_shark(const char* args);
 void cmd_curl(const char* args);
 void cmd_browser(const char* args);
+void cmd_search(const char* args);
+void cmd_crawl(const char* args);
+void cmd_index(const char* args);
 
 #endif // SHELL_INTERNAL_H

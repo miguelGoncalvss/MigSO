@@ -28,6 +28,7 @@
 #include <drivers/disk.h>
 #include <drivers/e1000.h>
 #include <net/net.h>
+#include <search/migsearch.h>
 #include <drivers/rtc.h>
 #include <drivers/sound.h>
 #include <shell/shell.h>
@@ -87,10 +88,11 @@ void kernel_main(mig_boot_info_t* boot_info)
     disk_init();
     task_init();
 
-    // 5. Sistema de Arquivos (MIGFS Persistente + VFS) & Configuracao do Sistema (/system.cfg)
+    // 5. Sistema de Arquivos (MIGFS Persistente + VFS), Configuracao (/system.cfg) & migSearch
     migfs_init();
     vfs_init();
     sysconfig_load();
+    migsearch_init();
 
     // Habilita interrupcoes, calibra frequencia real da CPU via RDTSC + PIT e inicializa Rede (e1000 + DHCP)
     __asm__ volatile ("sti");
