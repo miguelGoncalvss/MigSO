@@ -1,0 +1,3 @@
+% Permite compilar com o tectonic, que so acha fontes pelo nome do arquivo
+\defaultfontfeatures[Roboto]{Extension=.otf, UprightFont=Roboto-Regular, BoldFont=Roboto-Bold,
+  ItalicFont=Roboto-Italic, BoldItalicFont=Roboto-BoldItalic}

@@ -22,7 +22,7 @@ O comando `bench` (`kernel/bench.c`) foi criado para estas medidas. O formato do
 - 256 MB de RAM, salvo indicação. Placa e1000 (82540EM), rede `user` do QEMU e disco IDE.
 - Nada foi medido em um computador real.
 - **Relógio:** no Windows, sem o áudio `dsound` ligado ao alto-falante, o QEMU entrega cerca de 65 ticks por segundo em vez de 100. O `build.ps1` e o `tools/qemu_teste.py` já usam essa opção. Medidas feitas sem ela têm o tempo distorcido em cerca de 1,5 vez.
-- **Gravação (D):** os valores mudam com a máquina hospedeira e com o modo do disco (`snapshot` ou cópia gravável). Compare apenas medidas feitas na mesma máquina.
+- **Gravação (D):** os valores mudam com a máquina hospedeira e com o modo do disco (`snapshot` ou cópia gravável). Compare apenas medidas feitas na mesma máquina. O `bench fs` converte ciclos em tempo com a frequência estimada no boot, que já errou 57% com o hospedeiro ocupado. As medidas do artigo (`tools/experimentos.py`) calibram por 1 s e não têm esse problema.
 
 ## Como repetir
 

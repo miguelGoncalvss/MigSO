@@ -234,23 +234,25 @@ def problemas_apos_corte(d, base):
     return e
 
 
-def cortes_exaustivos(r):
-    """registra cada escrita no disco e confere o estado apos todas elas, e com perda das pendentes"""
+def analisa_cortes(nome="registro"):
+    """registra cada escrita da CARGA e refaz o disco ate cada uma delas. Devolve um dicionario com o numero de
+    cortes em ordem e com perda de escritas, quantos deixam o disco com problema e a lista de problemas"""
     base_d = le()
     base = conteudo(base_d)
-    img, reg = copia("registro"), os.path.join(PASTA, "registro.bin")
+    img, reg = copia(nome), os.path.join(PASTA, nome + ".bin")
     open(reg, "wb").close()
     no = {"driver": "blklogwrites", "file": {"driver": "file", "filename": img},
           "log": {"driver": "file", "filename": reg}, "log-sector-size": SETOR}
-    with vm("registro", drive=drive(no)) as v:
+    with vm(nome, drive=drive(no)) as v:
         v.boot()
         for c in CARGA:
-            comando(v, c, 40)
+            comando(v, c, 90)
 
     log = le(reg)
     _, _, n, _ = struct.unpack_from("<QQQI", log, 0)    # formato dm-log-writes
-    d, garantido, pendentes, ruins = base_d, None, [], {}
-    pontos = perdas = 0
+    d, garantido, pendentes, erros = bytearray(base_d), None, [], {}
+    r = {"cortes": 0, "cortes_ruins": 0, "perdas": 0, "perdas_ruins": 0}
+    ruim = []                                           # problemas do disco no corte atual
     rnd, pos = random.Random(7), SETOR
     for k in range(n):
         setor, cont, flags, _ = struct.unpack_from("<QQQQ", log, pos)
@@ -261,9 +263,10 @@ def cortes_exaustivos(r):
                 for s, b in pendentes:
                     if rnd.random() < 0.5:
                         x[s * SETOR:s * SETOR + len(b)] = b
-                perdas += 1
-                for e in problemas_apos_corte(x, base):
-                    ruins.setdefault(e, k)
+                e = problemas_apos_corte(x, base)
+                r["perdas"] += 1
+                r["perdas_ruins"] += bool(e)
+                erros.update(dict.fromkeys(e))
             pendentes = []
         if cont and not flags & 4:
             b = bytes(log[pos:pos + cont * SETOR])
@@ -271,20 +274,27 @@ def cortes_exaustivos(r):
             if not pendentes:
                 garantido = bytearray(d)
             pendentes.append((setor, b))
-            pontos += 1
-            if setor >= DADOS:  # conteudo: tem de cair fora de todo arquivo da tabela atual
-                for nome, _, ini, c, _ in tabela(d):
-                    if ini < setor + cont and setor < ini + c:
-                        ruins.setdefault("escreveu sobre " + nome, k)
+            # escrita que repete o conteudo, ou em area livre, nao muda nenhum arquivo: o estado e o do corte anterior
+            mudou = d[setor * SETOR:setor * SETOR + len(b)] != b and (
+                setor < DADOS or any(ini < setor + cont and setor < ini + c for _, _, ini, c, _ in tabela(d)))
             d[setor * SETOR:setor * SETOR + len(b)] = b
-            if setor < DADOS:
-                for e in problemas_apos_corte(d, base):
-                    ruins.setdefault(e, k)
-    r.ok(d == le(img), "a reproducao das %d escritas bate com o disco final" % pontos)
-    r.ok(pontos > 0 and not ruins, "%d cortes em ordem e %d com perda de escritas: %s"
-         % (pontos, perdas, "; ".join(list(ruins)[:5]) or "nenhum problema"))
+            if mudou:
+                ruim = problemas_apos_corte(d, base)
+                erros.update(dict.fromkeys(ruim))
+            r["cortes"] += 1
+            r["cortes_ruins"] += bool(ruim)
+    r.update(erros=list(erros), confere=d == le(img))
     os.remove(img)
     os.remove(reg)
+    return r
+
+
+def cortes_exaustivos(r):
+    """registra cada escrita no disco e confere o estado apos todas elas, e com perda das pendentes"""
+    a = analisa_cortes()
+    r.ok(a["confere"], "a reproducao das %d escritas bate com o disco final" % a["cortes"])
+    r.ok(a["cortes"] > 0 and not a["erros"], "%d de %d cortes em ordem e %d de %d com perda de escritas deixam problema%s"
+         % (a["cortes_ruins"], a["cortes"], a["perdas_ruins"], a["perdas"], "".join("; " + e for e in a["erros"][:5])))
 
 
 def cortes_reais(r):

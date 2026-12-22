@@ -1270,7 +1270,7 @@ void shell_execute(const char* command) {
         vga_puts("  ps / tasks / top    - Exibe tabela de processos ativos no Preemptive Scheduler\n");
         vga_puts("  kill <pid>          - Encerra um processo pelo seu identificador unico (PID)\n");
         vga_puts("  spawn / kthread [n] - Cria uma thread de Kernel em background (Ring 0)\n");
-        vga_puts("  bench hog | mem | fs- Cargas de teste do escalonador, da memoria e do disco\n");
+        vga_puts("  bench <medida>      - Medidas e cargas de teste (sem argumento, lista as opcoes)\n");
         vga_puts("  ring3 / userdemo    - Cria processo isolado em Ring 3 usando Syscalls (int 0x80)\n");
         vga_puts("  faultdemo / segfault- Demonstra isolamento de falha (#PF) em Ring 3 sem panic\n");
         vga_puts("  gpfdemo             - Demonstra protecao contra instrucao privilegiada em Ring 3\n");

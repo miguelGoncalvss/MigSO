@@ -1,0 +1,10 @@
+{
+  "data": "2026-12-22",
+  "commit": "518f9b2afec5ea35913be494ffbc5b8bc66e972b",
+  "sistema": "Windows-11-10.0.26300-SP0",
+  "qemu": "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)",
+  "gcc": "gcc (GCC) 16.2.0",
+  "python": "3.13.7",
+  "imagem_sha256": "b30d78080aaae3a5ea3df671b3b9d7b8e211de762d4c7946d38ed458f48c39a2",
+  "processador": "13th Gen Intel(R) Core(TM) i5-13420H"
+}

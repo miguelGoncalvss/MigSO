@@ -1,0 +1,16 @@
+versao,execucao,bytes,operacoes,erros
+antes,1,4096,30,0
+antes,1,65536,30,0
+antes,1,1048576,30,0
+antes,2,4096,30,0
+antes,2,65536,30,0
+antes,2,1048576,30,0
+antes,3,4096,30,0
+antes,3,65536,30,0
+antes,3,1048576,30,0
+antes,4,4096,30,0
+antes,4,65536,30,0
+antes,4,1048576,30,0
+antes,5,4096,30,0
+antes,5,65536,30,0
+antes,5,1048576,30,0

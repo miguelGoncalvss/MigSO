@@ -4,9 +4,12 @@
 #include <arch/i386/timer.h>
 #include <arch/i386/cpu.h>
 #include <fs/migfs.h>
+#include <drivers/disk.h>
+#include <net/net.h>
 #include <drivers/vga.h>
 #include <libc/stdio.h>
 #include <libc/string.h>
+#include <libc/stdlib.h>
 
 #define HOG_TICKS       1500                    // 15 s a 100 Hz
 #define MEM_BLOCK_SIZE  (16U * 1024U * 1024U)   // 16 MB
@@ -14,6 +17,9 @@
 #define FS_FILE         "bench.tmp"
 #define FS_WRITES       30
 #define FS_WRITE_SIZE   64
+#define SAMPLES         30                      // repeticoes de cada medida do artigo
+#define CTX_YIELDS      2000                    // yields por amostra
+#define CTX_MAX_PEERS   24
 
 static volatile unsigned int hog_end = 0;
 
@@ -82,6 +88,96 @@ static void bench_fs(void) {
            FS_WRITES, FS_WRITE_SIZE, (unsigned int)(total_us / FS_WRITES), (unsigned int)max_us, errors);
 }
 
+// As medidas abaixo imprimem milhares de ciclos do TSC, uma linha por amostra. "bench tsc" da a
+// frequencia para converter: 1 s de PIT, em vez dos 50 ms da calibracao do boot
+static void bench_tsc(void) {
+    unsigned int t = timer_get_ticks();
+    while (timer_get_ticks() == t) { }
+    t = timer_get_ticks();
+    uint64_t start = cpu_rdtsc();
+    while (timer_get_ticks() - t < 100) { }
+    printf("[BENCH] tsc: %u kHz\n", (unsigned int)((cpu_rdtsc() - start) / 1000));
+}
+
+static volatile int ctx_stop = 0;
+static volatile uint32_t ctx_count = 0;
+
+static void ctx_worker(void) {
+    while (!ctx_stop) {
+        ctx_count++;
+        task_yield();
+    }
+}
+
+// O shell e "peers" threads de mesma prioridade cedem a CPU em roda. Com 0 threads, mede
+// so a interrupcao e o escalonador, sem trocar de tarefa
+static void bench_ctx(int peers) {
+    if (peers < 0) peers = 0;
+    if (peers > CTX_MAX_PEERS) peers = CTX_MAX_PEERS;
+    ctx_stop = 0;
+    for (int i = 0; i < peers; i++) {
+        if (!task_create_kthread("bench_ctx", ctx_worker, 3)) {
+            printf("[BENCH] ctx: falha ao criar as threads\n");
+            ctx_stop = 1;
+            return;
+        }
+    }
+    for (int i = 0; i < 10; i++) task_yield();      // todas ja comecaram
+    int rounds = CTX_YIELDS / (peers + 1);
+    for (int s = 0; s < SAMPLES; s++) {
+        uint32_t before = ctx_count;
+        uint64_t start = cpu_rdtsc();
+        for (int i = 0; i < rounds; i++) task_yield();
+        uint32_t kcycles = (uint32_t)((cpu_rdtsc() - start) / 1000);
+        printf("[BENCH] ctx: threads=%d yields=%u kciclos=%u\n", peers,
+               (unsigned int)(rounds + ctx_count - before), (unsigned int)kcycles);
+    }
+    ctx_stop = 1;
+}
+
+// Escrita: migfs_write, que so retorna com o arquivo no disco. Leitura: setores direto do
+// disco, porque o MIGFS le tudo no boot e depois atende da RAM
+static void bench_disk(void) {
+    static const uint32_t sizes[] = { 4096, 65536, 1048576 };
+    char* data = (char*)kmalloc(sizes[2]);
+    int errors = 0;
+
+    if (!data) {
+        printf("[BENCH] disk: sem memoria\n");
+        return;
+    }
+    for (int k = 0; k < 3; k++) {
+        for (int s = 0; s < SAMPLES; s++) {
+            memset(data, 'A' + (s % 26), sizes[k]);
+            uint64_t start = cpu_rdtsc();
+            int ret = migfs_write(FS_FILE, data, sizes[k]);
+            uint32_t wr = (uint32_t)((cpu_rdtsc() - start) / 1000);
+            start = cpu_rdtsc();
+            ret |= disk_read(disk_get_boot_id(), MIGFS_DATA_START_LBA, sizes[k] / 512, data);
+            uint32_t rd = (uint32_t)((cpu_rdtsc() - start) / 1000);
+            printf("[BENCH] disk: bytes=%u escrita=%u leitura=%u ret=%d\n", (unsigned int)sizes[k],
+                   (unsigned int)wr, (unsigned int)rd, ret);
+            if (ret != 0) errors++;
+        }
+    }
+    migfs_delete(FS_FILE);
+    kfree(data);
+    printf("[BENCH] disk: %d erros\n", errors);
+}
+
+// Tempo de ida e volta de um ping ao gateway, que o proprio QEMU responde
+static void bench_ping(void) {
+    uint32_t rtt;
+    uint8_t ttl;
+    net_ping(net_get_state()->gateway, 0, 1000, &rtt, &ttl);    // resolve o ARP antes
+    for (int s = 1; s <= SAMPLES; s++) {
+        uint64_t start = cpu_rdtsc();
+        int ret = net_ping(net_get_state()->gateway, (uint16_t)s, 1000, &rtt, &ttl);
+        uint32_t kcycles = (uint32_t)((cpu_rdtsc() - start) / 1000);
+        printf("[BENCH] ping: ret=%d kciclos=%u\n", ret, (unsigned int)kcycles);
+    }
+}
+
 void cmd_bench(const char* args) {
     while (*args == ' ') args++;
     if (strcmp(args, "hog") == 0) {
@@ -90,7 +186,15 @@ void cmd_bench(const char* args) {
         bench_mem();
     } else if (strcmp(args, "fs") == 0) {
         bench_fs();
+    } else if (strcmp(args, "tsc") == 0) {
+        bench_tsc();
+    } else if (strncmp(args, "ctx", 3) == 0) {
+        bench_ctx(atoi(args + 3));
+    } else if (strcmp(args, "disk") == 0) {
+        bench_disk();
+    } else if (strcmp(args, "ping") == 0) {
+        bench_ping();
     } else {
-        printf("Uso: bench hog | bench mem | bench fs\n");
+        printf("Uso: bench hog | mem | fs | tsc | ctx <threads> | disk | ping\n");
     }
 }
