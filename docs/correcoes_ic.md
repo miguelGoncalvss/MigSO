@@ -24,6 +24,22 @@ O comando `bench` (`kernel/bench.c`) foi criado para estas medidas. O formato do
 - **Relógio:** no Windows, sem o áudio `dsound` ligado ao alto-falante, o QEMU entrega cerca de 65 ticks por segundo em vez de 100. O `build.ps1` e o `tools/qemu_teste.py` já usam essa opção. Medidas feitas sem ela têm o tempo distorcido em cerca de 1,5 vez.
 - **Gravação (D):** os valores mudam com a máquina hospedeira e com o modo do disco (`snapshot` ou cópia gravável). Compare apenas medidas feitas na mesma máquina.
 
+## Como repetir
+
+Requer Python 3 e o QEMU em `C:\Program Files\qemu` (ou o caminho na variável `QEMU`). Primeiro, compile com `.\build.ps1 -NoRun -DirectBoot`. Depois:
+
+| Comando | Conteúdo | Duração |
+|---|---|---|
+| `python tools/teste_fase1.py` | A, B e C, e a taxa do relógio | 40 s |
+| `python tools/teste_fase2.py` | D, E e F, falhas de disco simuladas, cortes e instalação | 2 min |
+| `python tools/teste_fase3.py` | G, downloads com carga e rede básica (precisa de internet) | 50 s |
+| `python tools/teste_fase3.py variantes` | Tabela "Efeito de cada mudança na rede" | 5 min |
+
+- Para rodar só um caso, passe o nome: `python tools/teste_fase2.py cortes_exaustivos`. `--help` lista todos.
+- Para medir outra versão do kernel, use `--img caminho\migOS.img`. Foi assim que os testes foram conferidos contra o código anterior às correções.
+- Os testes não alteram a `migOS.img` nem o `build\hd_destino.img`: usam cópias em `build\testes`.
+- Feche outros programas pesados antes de medir tempos. Os avisos da GUI foram conferidos à mão e não fazem parte dos testes.
+
 ## Efeito de cada mudança na rede
 
 Cada linha é uma compilação separada do kernel, com 10 downloads de 200 KB. Em todas, o arquivo gravado em disco foi conferido byte a byte.
@@ -41,8 +57,7 @@ As três versões com "só" uma mudança já incluem o aviso de janela livre, e 
 
 - **O anel maior é o que elimina a pausa.** A interrupção sozinha não resolve, porque a rajada chega antes de o kernel conseguir reagir.
 - **O aviso de janela livre é indispensável com o anel maior.** Sem ele, a janela chega a zero e o servidor fica parado.
-- **A interrupção reduz os piores casos.** Em 20 downloads de cada tipo, em outra rodada, o tempo máximo caiu de 44,4 para 25,7 ms com 200 KB e de 9,3 para 4,7 ms com 300 bytes. As medianas ficaram próximas: 19,0 contra 21,7 ms, e 2,5 contra 3,1 ms.
-- **A diferença entre 0,021 e 0,045 s é variação entre rodadas:** na comparação acima, a versão com interrupção não foi mais lenta.
+- **A interrupção não mostrou ganho consistente no QEMU.** Com 200 KB, o tempo máximo foi menor com ela em uma rodada (25,7 contra 44,4 ms) e maior em outra (42 contra 34 ms); com 300 bytes, 4,7 contra 9,3 ms e depois 12 contra 7 ms. As medianas variam entre rodadas mais do que entre as duas versões. Em uma placa real o efeito pode ser diferente e não foi medido.
 
 Com o `bench hog` ocupando a CPU, a mediana foi de 0,019 s e a maior pausa, de 223 ms: a espera é pela vez do shell no escalonador, não pela rede.
 
@@ -54,8 +69,9 @@ Com o `bench hog` ocupando a CPU, a mediana foi de 0,019 s e a maior pausa, de 2
 | O driver ATA não conferia o status após o último setor, e uma falha de gravação passava por sucesso | O erro é detectado e devolvido |
 | Uma falha de leitura do superbloco ou da tabela levava o migOS a formatar o disco | O disco não é alterado |
 | Um arquivo que não pudesse ser carregado era apagado do disco na gravação seguinte | A entrada e os setores são preservados, com aviso no boot |
+| O driver ATA desistia após cerca de 0,1 s de espera. Com um disco sem defeito, mas limitado a 5 gravações por segundo, ele declarava "Falha no disco", e o arquivo que estava sendo gravado podia ficar com conteúdo errado | O driver espera alguns segundos antes de desistir (caso `disco_lento` de `tools/teste_fase2.py`) |
 
-Os dois primeiros foram reproduzidos antes da correção; os dois últimos foram identificados na leitura do código. Os quatro foram testados depois, com falhas simuladas no QEMU.
+Os cinco foram reproduzidos antes da correção e testados depois dela, com falhas ou lentidão simuladas no QEMU.
 
 ## Limitações conhecidas
 
